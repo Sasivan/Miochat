@@ -218,6 +218,12 @@
       "tooManyAttempts": "Of margar tilraunir. Bíddu í nokkrar mínútur og reyndu aftur.",
       "unavailable": "Staðfesting auðkennis er ekki tiltæk núna. Reyndu aftur eftir smástund.",
       "noMethod": "Þessi reikningur getur ekki staðfest auðkenni sitt hér. Skráðu þig út, skráðu þig inn aftur og reyndu svo á ný."
+    },
+    "errors": {
+      "rateLimited": "Of margar tilraunir. Bíddu í nokkrar mínútur og reyndu aftur.",
+      "rateLimitedSeconds": "Of margar tilraunir. Bíddu í {{seconds}} sekúndur og reyndu aftur.",
+      "rateLimitedMinutes": "Of margar tilraunir. Bíddu í um {{minutes}} mínútur og reyndu aftur.",
+      "serviceUnavailable": "Auðkenningarvörn er tímabundið ótiltæk. Reyndu aftur innan skamms."
     }
   },
   "setup": {

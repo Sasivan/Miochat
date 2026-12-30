@@ -138,7 +138,11 @@ export const ToolRegistryPanel: React.FC = () => {
       if (response.data.ok) {
         toast.success(`Executed ${selectedTool.name}`);
       } else {
-        toast.error(response.data.error || 'Tool call refused or failed');
+        toast.error(
+          response.data.error ||
+            response.data.outputText ||
+            'Tool call refused or failed'
+        );
       }
     } catch (err) {
       const message =
@@ -255,8 +259,8 @@ export const ToolRegistryPanel: React.FC = () => {
           <div className='rounded-xl border border-line bg-surface-raised p-3.5 text-xs'>
             {!selectedTool ? (
               <p className='py-10 text-center text-ink-muted'>
-                Select a tool to inspect its JSON schema and run a validated test
-                call.
+                Select a tool to inspect its JSON schema and run a validated
+                test call.
               </p>
             ) : (
               <div className='space-y-3'>
@@ -268,8 +272,9 @@ export const ToolRegistryPanel: React.FC = () => {
                     {selectedTool.description}
                   </p>
                   <p className='mt-1 text-[11px] text-ink-muted'>
-                    Tier: {formatPermissionTierLabel(selectedTool.permissionTier)}{' '}
-                    · Side effect: {selectedTool.sideEffect ? 'yes' : 'no'}
+                    Tier:{' '}
+                    {formatPermissionTierLabel(selectedTool.permissionTier)} ·
+                    Side effect: {selectedTool.sideEffect ? 'yes' : 'no'}
                     {selectedTool.serverName
                       ? ` · Server: ${selectedTool.serverName}`
                       : ''}
@@ -284,7 +289,10 @@ export const ToolRegistryPanel: React.FC = () => {
                 </div>
 
                 <div>
-                  <label htmlFor='registry-args-input' className={modalLabelClass}>
+                  <label
+                    htmlFor='registry-args-input'
+                    className={modalLabelClass}
+                  >
                     Test Arguments (JSON Object)
                   </label>
                   <textarea
@@ -329,18 +337,29 @@ export const ToolRegistryPanel: React.FC = () => {
                 )}
 
                 {execResult && (
-                  <div data-testid='registry-execute-result' className='space-y-1'>
+                  <div
+                    data-testid='registry-execute-result'
+                    className='space-y-1'
+                  >
                     <p className='font-medium text-ink'>
                       Result: {execResult.ok ? 'Succeeded' : 'Blocked / Failed'}
-                      {execResult.code ? ` (${execResult.code})` : ''} ·{' '}
-                      {formatDurationMs(execResult.durationMs)}
+                      {(execResult.errorCode ?? execResult.code)
+                        ? ` (${execResult.errorCode ?? execResult.code})`
+                        : ''}{' '}
+                      · {formatDurationMs(execResult.durationMs)}
                     </p>
                     <pre className='max-h-40 overflow-auto rounded-lg border border-line bg-canvas p-2 font-mono text-[10px] whitespace-pre-wrap text-ink'>
-                      {JSON.stringify(
-                        execResult.ok ? execResult.output : execResult.error,
-                        null,
-                        2
-                      )}
+                      {(() => {
+                        const payload = execResult.ok
+                          ? (execResult.structuredOutput ??
+                            execResult.output ??
+                            execResult.outputText ??
+                            '')
+                          : (execResult.error ?? execResult.outputText ?? '');
+                        return typeof payload === 'string'
+                          ? payload
+                          : JSON.stringify(payload, null, 2);
+                      })()}
                     </pre>
                   </div>
                 )}

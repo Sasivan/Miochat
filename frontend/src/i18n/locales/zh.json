@@ -218,6 +218,12 @@
       "tooManyAttempts": "尝试次数过多，请等待几分钟后重试。",
       "unavailable": "当前无法进行身份确认，请稍后重试。",
       "noMethod": "此账户无法在此处确认身份。请退出后重新登录，然后重试。"
+    },
+    "errors": {
+      "rateLimited": "尝试次数过多，请等待几分钟后再试。",
+      "rateLimitedSeconds": "尝试次数过多，请等待 {{seconds}} 秒后再试。",
+      "rateLimitedMinutes": "尝试次数过多，请等待约 {{minutes}} 分钟后再试。",
+      "serviceUnavailable": "身份验证保护暂时不可用，请稍后再试。"
     }
   },
   "setup": {

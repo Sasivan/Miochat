@@ -167,6 +167,55 @@ export function getPluginChatModels(plugin: {
   );
 }
 
+export type ProviderFilterKey =
+  | 'all'
+  | 'free'
+  | 'trial'
+  | 'local'
+  | 'vision'
+  | 'coding'
+  | 'reasoning'
+  | 'deprecated';
+
+export function pluginMatchesProviderFilter(
+  plugin: Plugin,
+  filter: ProviderFilterKey
+): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'free') return plugin.free_tier_status === 'free';
+  if (filter === 'trial') return plugin.free_tier_status === 'trial';
+  if (filter === 'local') return plugin.free_tier_status === 'local';
+  if (filter === 'deprecated') {
+    return (
+      plugin.availability_status === 'deprecated' || Boolean(plugin.deprecated)
+    );
+  }
+  if (filter === 'vision') {
+    return Boolean(plugin.modalities?.includes('vision'));
+  }
+  if (filter === 'coding') {
+    const modelIds = [
+      ...(plugin.model_map || []),
+      ...(plugin.manual_models || []),
+    ];
+    return (
+      plugin.id.includes('code') ||
+      modelIds.some(id => /coder|codex|code|devstral|starcoder/i.test(id))
+    );
+  }
+  if (filter === 'reasoning') {
+    if (Object.values(plugin.model_reasoning || {}).some(Boolean)) {
+      return true;
+    }
+    const modelIds = [
+      ...(plugin.model_map || []),
+      ...(plugin.manual_models || []),
+    ];
+    return modelIds.some(id => /r1|o1|o3|o4|reason|thinking|qwq/i.test(id));
+  }
+  return true;
+}
+
 export function pluginMatchesProviderSearch(
   plugin: Plugin,
   query: string
@@ -178,6 +227,9 @@ export function pluginMatchesProviderSearch(
     plugin.name,
     plugin.id,
     plugin.type,
+    plugin.free_tier_status,
+    ...(plugin.modalities || []),
+    ...(plugin.manual_models || []),
     ...buildPluginProviderCatalog(plugin).map(model => model.id),
   ].some(value => value?.toLocaleLowerCase().includes(normalizedQuery));
 }

@@ -807,13 +807,23 @@ export interface Plugin {
   base_url?: string;
   api_path?: string;
   auth: PluginAuthConfig;
+  custom_headers?: Record<string, string>;
   model_map: string[];
+  manual_models?: string[];
   /** Context window per model, where the provider publishes one. */
   model_context?: Record<string, number>;
   /** Whether each model reasons, where that is knowable; absent is unknown. */
   model_reasoning?: Record<string, boolean>;
   capabilities?: PluginCapabilities;
   variables?: PluginVariableDefinition[];
+  free_tier_status?: 'free' | 'trial' | 'paid' | 'local' | 'unknown';
+  pricing_source?: string;
+  modalities?: string[];
+  supports_tools?: boolean;
+  supports_structured_output?: boolean;
+  availability_status?: 'active' | 'deprecated' | 'preview';
+  data_verified_at?: string;
+  deprecated?: string;
   active?: boolean;
   created_at?: number;
   updated_at?: number;
@@ -1162,7 +1172,8 @@ export type ModelVerificationStatus =
 export interface CapabilityEvidenceRecord {
   capability: CapabilityName;
   supported: boolean | null;
-  status: 'verified' | 'provider_declared' | 'inferred' | 'unsupported' | 'unknown';
+  status:
+    'verified' | 'provider_declared' | 'inferred' | 'unsupported' | 'unknown';
   confidence: number;
   provenance: string;
   updatedAt: number;
@@ -1189,12 +1200,7 @@ export interface ModelCapabilityRecord {
 }
 
 export type ProcessingJobStatus =
-  | 'queued'
-  | 'running'
-  | 'completed'
-  | 'failed'
-  | 'cancelled'
-  | 'expired';
+  'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'expired';
 
 export interface ProcessingJobError {
   code: string;
@@ -1235,7 +1241,11 @@ export interface ProcessingCapabilities {
 
 export interface DocumentProcessingChunk {
   chunkIndex: number;
+  label?: string;
   sourceType: string;
+  startChar?: number;
+  endChar?: number;
+  spansMultipleSegments?: boolean;
   tokenEstimate: number;
   text: string;
 }
@@ -1246,6 +1256,10 @@ export interface DocumentProcessingPayload {
   cacheHit?: boolean;
   document: {
     filename?: string;
+    fileType?: string;
+    detectedMimeType?: string;
+    sha256?: string;
+    extractionStatus?: 'extracted' | 'partial';
     extractor: string;
     content: string;
     warnings: string[];
@@ -1254,11 +1268,31 @@ export interface DocumentProcessingPayload {
   truncated?: boolean;
 }
 
+export interface MediaProcessingTranscriptSegment {
+  startSec: number;
+  endSec: number;
+  timestamp: string;
+  text: string;
+}
+
+export interface MediaProcessingTranscript {
+  status: 'ok' | 'unavailable';
+  reason?: string;
+  fullText: string;
+  segments: MediaProcessingTranscriptSegment[];
+}
+
 export interface MediaProcessingFrame {
   index: number;
   timestampSec: number;
+  timestamp?: string;
+  byteSize?: number;
+  width?: number;
+  height?: number;
+  ocrStatus?: 'ok' | 'unavailable';
   ocrText?: string;
   visualSummary?: string;
+  visualSummarySource?: 'local-heuristic' | string;
 }
 
 export interface MediaProcessingPayload {
@@ -1267,17 +1301,38 @@ export interface MediaProcessingPayload {
   cacheHit?: boolean;
   media: {
     filename?: string;
-    durationSec: number;
-    transcriptionStatus: string;
-    transcript?: string;
+    kind?: 'audio' | 'video';
+    sha256?: string;
+    extractionStatus?: 'extracted' | 'partial';
+    metadata?: {
+      durationSec: number;
+      hasAudio: boolean;
+      hasVideo: boolean;
+      width?: number;
+      height?: number;
+      formatName?: string;
+    };
+    audioExtracted?: boolean;
+    /** Legacy mock fallback; backend provides metadata.durationSec. */
+    durationSec?: number;
+    /** Legacy mock fallback; backend provides transcript.status. */
+    transcriptionStatus?: string;
+    transcript?: MediaProcessingTranscript | string;
     frames: MediaProcessingFrame[];
+    timeline?: Array<{
+      frameIndex: number;
+      timestampSec: number;
+      timestamp: string;
+      transcriptText: string;
+      ocrText?: string;
+      visualSummary: string;
+    }>;
     warnings: string[];
   };
 }
 
 export type ProcessingJobPayload =
-  | DocumentProcessingPayload
-  | MediaProcessingPayload;
+  DocumentProcessingPayload | MediaProcessingPayload;
 
 export interface PromptfooCliStatus {
   available: boolean;
@@ -1285,6 +1340,7 @@ export interface PromptfooCliStatus {
   detectedVersion: string | null;
   license: string;
   binaryPath: string | null;
+  requiredForApp?: boolean;
   notes?: string;
 }
 
@@ -1300,19 +1356,45 @@ export interface EvaluationRunRecord {
   runId: string;
   providerId?: string;
   modelId?: string;
+  testSetVersion?: string;
   executionMode: string;
-  timestamp: number;
+  status?: 'completed' | 'incomplete' | 'failed';
+  timestamp: string | number;
+  config?: {
+    includeQuality: boolean;
+    includeRouting: boolean;
+    includeFallback: boolean;
+    maxPromptPreviewChars: number;
+    configHash: string;
+  };
   provenance: {
+    harness?: string;
+    executionMode?: string;
     simulated: boolean;
+    testSetVersion?: string;
+    configHash?: string;
+    promptfooVersion?: string | null;
+    runnerNote?: string;
     [key: string]: unknown;
   };
   scores: {
-    overallScore: number;
-    qualityScore: number;
-    routingScore: number;
-    fallbackSafetyScore: number;
+    overallScore: number | null;
+    qualityScore: number | null;
+    routingScore: number | null;
+    fallbackSafetyScore: number | null;
     passedCount: number;
     failedCount: number;
+    executedCount?: number;
+    errorCount?: number;
+    missingCount?: number;
+    skippedCount?: number;
+    avgLatencyMs?: number | null;
+  };
+  details?: {
+    qualityResults?: unknown[];
+    qualitySummary?: unknown;
+    routingResults?: unknown[];
+    fallbackResults?: unknown[];
   };
 }
 
@@ -1320,17 +1402,24 @@ export interface EvaluationBaselineRecord {
   baselineKey: string;
   runId: string;
   testSetVersion?: string;
-  updatedAt: number;
+  executionMode?: string;
+  overallScore?: number;
+  configHash?: string;
+  updatedAt: string | number;
 }
 
 export interface EvaluationComparisonResult {
+  comparable?: boolean;
   baselineRunId: string;
   candidateRunId: string;
+  executionModeMismatch?: boolean;
+  testSetVersionMismatch?: boolean;
   deltas: {
-    overallDelta: number;
-    qualityDelta: number;
-    routingDelta: number;
-    fallbackSafetyDelta: number;
+    overallDelta: number | null;
+    qualityDelta: number | null;
+    routingDelta: number | null;
+    fallbackSafetyDelta: number | null;
+    latencyDeltaMs?: number | null;
   };
   warnings: string[];
   regressions: string[];
@@ -1343,6 +1432,7 @@ export interface FusionModelEntry {
   modelId: string;
   verificationStatus?: ModelVerificationStatus;
   hasAdapter: boolean;
+  hasCredential?: boolean;
   inCooldown: boolean;
   capabilities?: CapabilityName[];
 }
@@ -1370,20 +1460,23 @@ export interface FusionAvailability {
 export interface FusionEstimateResult {
   estimateId: string;
   confirmationToken: string;
+  promptSha256?: string;
   estimatedRequestCount: number;
   estimatedCostUsd: number | null;
   quotaStatus: string;
   quotaWarning: string;
-  expiresAt: number;
+  note?: string;
+  expiresAt: string | number;
   modelKeys: string[];
   synthesisModelKey: string;
+  includeSynthesis?: boolean;
 }
 
 export interface FusionProposerResponse {
   modelKey: string;
   providerId: string;
   modelId: string;
-  status: 'completed' | 'failed' | 'cancelled' | 'timeout' | string;
+  status: 'succeeded' | 'failed' | 'timed_out' | 'cancelled' | string;
   content?: string;
   error?: string;
   latencyMs?: number;
@@ -1391,14 +1484,28 @@ export interface FusionProposerResponse {
 
 export interface FusionExecutionRecord {
   executionId: string;
-  status: 'running' | 'completed' | 'failed' | 'cancelled' | string;
-  prompt: string;
+  status:
+    | 'completed'
+    | 'insufficient_responses'
+    | 'partial_synthesis_failed'
+    | 'failed'
+    | 'cancelled'
+    | 'running'
+    | string;
+  promptSha256?: string;
+  prompt?: string;
   modelKeys: string[];
   synthesisModelKey: string;
+  estimatedRequestCount?: number;
+  actualRequestCount?: number;
+  quotaStatus?: string;
+  estimatedCostUsd?: number | null;
   proposerResponses: FusionProposerResponse[];
   synthesis?: {
     status: string;
-    content?: string;
+    modelKey?: string;
+    content?: string | null;
+    latencyMs?: number | null;
     error?: string;
   };
   comparison?: {
@@ -1406,10 +1513,11 @@ export interface FusionExecutionRecord {
     agreements: string[];
     contradictions: string[];
     omissions: string[];
+    uncertaintySignals?: string[];
+    consensusReached?: boolean;
   };
-  createdAt: number;
+  createdAt: string | number;
   updatedAt?: number;
-  finishedAt?: number;
+  finishedAt?: string | number;
   error?: string;
 }
-

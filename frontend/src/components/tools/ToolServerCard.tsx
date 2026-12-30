@@ -460,13 +460,16 @@ export const ToolServerCard: React.FC<ToolServerCardProps> = ({
               {healthResult.serverName && (
                 <span>
                   {healthResult.serverName}
-                  {healthResult.serverVersion ? ` v${healthResult.serverVersion}` : ''}
+                  {healthResult.serverVersion
+                    ? ` v${healthResult.serverVersion}`
+                    : ''}
                 </span>
               )}
               {healthResult.capabilities && (
                 <span className='text-[11px] opacity-80'>
                   tools: {healthResult.capabilities.tools ? 'yes' : 'no'} ·
-                  resources: {healthResult.capabilities.resources ? 'yes' : 'no'}
+                  resources:{' '}
+                  {healthResult.capabilities.resources ? 'yes' : 'no'}
                 </span>
               )}
               {healthResult.error && (

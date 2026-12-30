@@ -218,6 +218,12 @@
       "tooManyAttempts": "För många försök. Vänta några minuter och försök igen.",
       "unavailable": "Identitetsbekräftelse är inte tillgänglig just nu. Försök igen om en stund.",
       "noMethod": "Det här kontot kan inte bekräfta sin identitet här. Logga ut, logga in igen och försök sedan på nytt."
+    },
+    "errors": {
+      "rateLimited": "För många försök. Vänta några minuter och försök igen.",
+      "rateLimitedSeconds": "För många försök. Vänta {{seconds}} sekunder och försök igen.",
+      "rateLimitedMinutes": "För många försök. Vänta ungefär {{minutes}} minuter och försök igen.",
+      "serviceUnavailable": "Autentiseringsskyddet är tillfälligt otillgängligt. Försök igen om en stund."
     }
   },
   "setup": {

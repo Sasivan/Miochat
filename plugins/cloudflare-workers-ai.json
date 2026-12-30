@@ -1,0 +1,60 @@
+{
+  "id": "cloudflare-workers-ai",
+  "name": "Cloudflare Workers AI",
+  "type": "completion",
+  "endpoint": "https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1/chat/completions",
+  "auth": {
+    "header": "Authorization",
+    "prefix": "Bearer ",
+    "key_env": "CLOUDFLARE_API_TOKEN"
+  },
+  "model_map": [
+    "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "@cf/meta/llama-3.1-8b-instruct",
+    "@cf/qwen/qwen2.5-coder-32b-instruct",
+    "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b"
+  ],
+  "variables": [
+    {
+      "name": "account_id",
+      "type": "string",
+      "label": "Cloudflare Account ID",
+      "description": "Your 32-character Cloudflare Account ID substituted safely into the Workers AI URL path.",
+      "required": true
+    },
+    {
+      "name": "temperature",
+      "type": "number",
+      "label": "Temperature",
+      "description": "Controls randomness.",
+      "default": 0.6,
+      "min": 0,
+      "max": 2
+    },
+    {
+      "name": "max_tokens",
+      "type": "number",
+      "label": "Max Tokens",
+      "description": "Maximum number of tokens to generate in the response.",
+      "default": 2048,
+      "min": 1,
+      "max": 32768
+    },
+    {
+      "name": "top_p",
+      "type": "number",
+      "label": "Top P",
+      "description": "Nucleus sampling threshold.",
+      "default": 1,
+      "min": 0,
+      "max": 1
+    },
+    {
+      "name": "stream",
+      "type": "boolean",
+      "label": "Stream Response",
+      "description": "Stream the response token by token.",
+      "default": true
+    }
+  ]
+}

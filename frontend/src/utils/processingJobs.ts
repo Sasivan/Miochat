@@ -15,7 +15,13 @@
  * limitations under the License.
  */
 
-import type { ProcessingJobRecord, ProcessingJobStatus } from '@/types';
+import type {
+  MediaProcessingFrame,
+  MediaProcessingPayload,
+  MediaProcessingTranscriptSegment,
+  ProcessingJobRecord,
+  ProcessingJobStatus,
+} from '@/types';
 import { isHttpError } from '@/utils/api/httpClient';
 
 export function isTerminalProcessingStatus(
@@ -31,6 +37,68 @@ export function isTerminalProcessingStatus(
 
 export function isProcessingJobExpiredError(error: unknown): boolean {
   return isHttpError(error) && error.response?.status === 404;
+}
+
+export function clampProcessingProgress(
+  progress: number | null | undefined
+): number {
+  if (typeof progress !== 'number' || !Number.isFinite(progress)) {
+    return 0;
+  }
+  return Math.max(0, Math.min(100, Math.round(progress)));
+}
+
+export interface NormalizedMediaView {
+  filename?: string;
+  durationSec: number;
+  transcriptionStatus: string;
+  transcriptReason?: string;
+  transcriptText: string;
+  transcriptSegments: MediaProcessingTranscriptSegment[];
+  frames: MediaProcessingFrame[];
+  warnings: string[];
+}
+
+export function normalizeMediaPayload(
+  payload: MediaProcessingPayload
+): NormalizedMediaView {
+  const { media } = payload;
+  const durationSec =
+    typeof media.metadata?.durationSec === 'number'
+      ? media.metadata.durationSec
+      : typeof media.durationSec === 'number'
+        ? media.durationSec
+        : 0;
+
+  let transcriptionStatus = media.transcriptionStatus ?? 'unavailable';
+  let transcriptReason: string | undefined;
+  let transcriptText = '';
+  let transcriptSegments: MediaProcessingTranscriptSegment[] = [];
+
+  if (typeof media.transcript === 'string') {
+    transcriptText = media.transcript;
+    if (!media.transcriptionStatus) {
+      transcriptionStatus = media.transcript.trim() ? 'ok' : 'unavailable';
+    }
+  } else if (media.transcript && typeof media.transcript === 'object') {
+    transcriptionStatus = media.transcript.status || transcriptionStatus;
+    transcriptReason = media.transcript.reason;
+    transcriptText = media.transcript.fullText ?? '';
+    transcriptSegments = Array.isArray(media.transcript.segments)
+      ? media.transcript.segments
+      : [];
+  }
+
+  return {
+    filename: media.filename,
+    durationSec,
+    transcriptionStatus,
+    transcriptReason,
+    transcriptText,
+    transcriptSegments,
+    frames: Array.isArray(media.frames) ? media.frames : [],
+    warnings: Array.isArray(media.warnings) ? media.warnings : [],
+  };
 }
 
 export function mergeProcessingJobRecord<T>(

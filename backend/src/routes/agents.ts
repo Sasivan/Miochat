@@ -129,10 +129,7 @@ router.get('/runs/:runId', async (req: AuthenticatedRequest, res) => {
 
 router.post('/runs/:runId/cancel', async (req: AuthenticatedRequest, res) => {
   try {
-    const run = await cancelAgentRun(
-      userIdOf(req),
-      req.params.runId as string
-    );
+    const run = await cancelAgentRun(userIdOf(req), req.params.runId as string);
     if (!run) return notFound(res, 'Agent run');
     res.json({ success: true, data: run } as ApiResponse);
   } catch (error) {
@@ -254,7 +251,9 @@ router.post('/:id/runs', async (req: AuthenticatedRequest, res) => {
       });
       if (!run) return notFound(res);
       const steps = (await listAgentRunSteps(actor.userId, run.id)) ?? [];
-      res.status(201).json({ success: true, data: { run, steps } } as ApiResponse);
+      res
+        .status(201)
+        .json({ success: true, data: { run, steps } } as ApiResponse);
     } catch (error) {
       sendAgentError(res, error, 'Failed to execute custom agent');
     }

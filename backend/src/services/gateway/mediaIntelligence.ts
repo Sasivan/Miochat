@@ -25,10 +25,7 @@ import {
   ProcessingJobError,
   withIsolatedTempDir,
 } from './processingJobs.js';
-import {
-  isExecutableMagicBytes,
-  looksLikeSvgPayload,
-} from './uploadGuard.js';
+import { isExecutableMagicBytes, looksLikeSvgPayload } from './uploadGuard.js';
 
 export const S2D_LIMITS = {
   maxBytes: 50 * 1024 * 1024,
@@ -50,21 +47,15 @@ export interface LocalMediaCapabilities {
 }
 
 export async function detectLocalMediaCapabilities(): Promise<LocalMediaCapabilities> {
-  const [
-    ffmpeg,
-    ffprobe,
-    tesseract,
-    whisperCli,
-    whisperCpp,
-    whisperPlain,
-  ] = await Promise.all([
-    hasBinary('ffmpeg'),
-    hasBinary('ffprobe'),
-    hasBinary('tesseract'),
-    hasBinary('whisper-cli'),
-    hasBinary('whisper-cpp'),
-    hasBinary('whisper'),
-  ]);
+  const [ffmpeg, ffprobe, tesseract, whisperCli, whisperCpp, whisperPlain] =
+    await Promise.all([
+      hasBinary('ffmpeg'),
+      hasBinary('ffprobe'),
+      hasBinary('tesseract'),
+      hasBinary('whisper-cli'),
+      hasBinary('whisper-cpp'),
+      hasBinary('whisper'),
+    ]);
   const modelPath = process.env.WHISPER_MODEL_PATH?.trim() || '';
   return {
     ffmpeg,
@@ -102,15 +93,11 @@ const ALLOWED_AUDIO_EXTENSIONS = new Set([
   'm4a',
   'aac',
 ]);
-const ALLOWED_VIDEO_EXTENSIONS = new Set([
-  'mp4',
-  'mkv',
-  'webm',
-  'mov',
-  'avi',
-]);
+const ALLOWED_VIDEO_EXTENSIONS = new Set(['mp4', 'mkv', 'webm', 'mov', 'avi']);
 
-function detectMediaMagic(buffer: Buffer): 'audio' | 'container' | 'video' | null {
+function detectMediaMagic(
+  buffer: Buffer
+): 'audio' | 'container' | 'video' | null {
   if (buffer.length < 12) return null;
   const first4 = buffer.subarray(0, 4).toString('ascii');
   if (first4 === 'RIFF') {
@@ -320,7 +307,10 @@ export function alignTranscriptWithFrames(
       frameIndex: frame.index,
       timestampSec: frame.timestampSec,
       timestamp: frame.timestamp,
-      transcriptText: overlapping.map(s => s.text).join(' ').trim(),
+      transcriptText: overlapping
+        .map(s => s.text)
+        .join(' ')
+        .trim(),
       ...(frame.ocrText ? { ocrText: frame.ocrText } : {}),
       visualSummary: frame.visualSummary,
     };
@@ -355,10 +345,14 @@ async function runWhisperCppAsr(
     return { status: 'unavailable', reason: 'ASR_MODEL_MISSING', segments: [] };
   }
   const outPrefix = `${wavPath}.asr`;
-  await execBinary(bin, ['-m', modelPath, '-f', wavPath, '-oj', '-of', outPrefix], {
-    timeoutMs: 60000,
-    signal,
-  });
+  await execBinary(
+    bin,
+    ['-m', modelPath, '-f', wavPath, '-oj', '-of', outPrefix],
+    {
+      timeoutMs: 60000,
+      signal,
+    }
+  );
   const rawJson = await fs.readFile(`${outPrefix}.json`, 'utf8');
   const parsed = JSON.parse(rawJson) as {
     transcription?: Array<{
@@ -424,10 +418,7 @@ export async function processMediaLocally(
   }
 
   const maxDurationSec = Math.min(
-    Math.max(
-      options.maxDurationSec ?? S2D_LIMITS.defaultMaxDurationSec,
-      1
-    ),
+    Math.max(options.maxDurationSec ?? S2D_LIMITS.defaultMaxDurationSec, 1),
     S2D_LIMITS.hardMaxDurationSec
   );
   const maxFrames = Math.min(
@@ -665,7 +656,10 @@ export async function processMediaLocally(
       transcript: {
         status: transcriptStatus,
         ...(transcriptReason ? { reason: transcriptReason } : {}),
-        fullText: transcriptSegments.map(s => s.text).join(' ').trim(),
+        fullText: transcriptSegments
+          .map(s => s.text)
+          .join(' ')
+          .trim(),
         segments: transcriptSegments,
       },
       frames,

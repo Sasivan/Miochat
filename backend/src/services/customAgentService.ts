@@ -147,7 +147,10 @@ function readBoundedString(
   return trimmed;
 }
 
-function readOptionalIdString(value: unknown, field: string): string | undefined {
+function readOptionalIdString(
+  value: unknown,
+  field: string
+): string | undefined {
   if (value === undefined || value === null || value === '') return undefined;
   if (typeof value !== 'string') {
     throw new ResourcePolicyError(`${field} must be a string`, 400);
@@ -358,7 +361,12 @@ export async function createCustomAgent(
     );
   }
 
-  const name = readBoundedString(input.name, 'name', MAX_AGENT_NAME_LENGTH, true)!;
+  const name = readBoundedString(
+    input.name,
+    'name',
+    MAX_AGENT_NAME_LENGTH,
+    true
+  )!;
   const description =
     readBoundedString(
       input.description ?? '',
@@ -459,7 +467,11 @@ export async function createCustomAgent(
     actorUserId: userId,
     targetType: 'custom-agent',
     targetId: id,
-    details: { permissionMode, allowedToolsCount: allowedTools.length, enabled },
+    details: {
+      permissionMode,
+      allowedToolsCount: allowedTools.length,
+      enabled,
+    },
   });
 
   return (await getCustomAgent(userId, id))!;
@@ -602,7 +614,11 @@ export async function updateCustomAgent(
     actorUserId: userId,
     targetType: 'custom-agent',
     targetId: agentId,
-    details: { permissionMode, allowedToolsCount: allowedTools.length, enabled },
+    details: {
+      permissionMode,
+      allowedToolsCount: allowedTools.length,
+      enabled,
+    },
   });
 
   return getCustomAgent(userId, agentId);

@@ -194,7 +194,9 @@ export function validateWorkflowInput(
         `Step ID "${step.id || '(empty)'}" must use only letters, digits, "_" or "-" (max 64 chars).`
       );
     } else if (ids.has(id)) {
-      errors.push(`Duplicate step ID "${id}". Each step must have a unique ID.`);
+      errors.push(
+        `Duplicate step ID "${id}". Each step must have a unique ID.`
+      );
     } else {
       ids.add(id);
     }
@@ -331,9 +333,7 @@ export function duplicateWorkflowPayload(workflow: Workflow): WorkflowInput {
     maxRunTimeoutMs: workflow.maxRunTimeoutMs,
     steps: workflow.steps.map(step => ({
       ...step,
-      ...(step.argsTemplate
-        ? { argsTemplate: { ...step.argsTemplate } }
-        : {}),
+      ...(step.argsTemplate ? { argsTemplate: { ...step.argsTemplate } } : {}),
       ...(step.expression ? { expression: { ...step.expression } } : {}),
     })),
   };
@@ -351,7 +351,9 @@ export function filterWorkflows(
     const haystack = [
       wf.name,
       wf.description,
-      ...wf.steps.map(s => `${s.id} ${s.name ?? ''} ${s.type} ${s.toolName ?? ''}`),
+      ...wf.steps.map(
+        s => `${s.id} ${s.name ?? ''} ${s.type} ${s.toolName ?? ''}`
+      ),
     ]
       .join(' ')
       .toLowerCase();

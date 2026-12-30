@@ -218,6 +218,12 @@
       "tooManyAttempts": "Zbyt wiele prób. Odczekaj kilka minut i spróbuj ponownie.",
       "unavailable": "Potwierdzanie tożsamości jest teraz niedostępne. Spróbuj ponownie za chwilę.",
       "noMethod": "To konto nie może tutaj potwierdzić tożsamości. Wyloguj się, zaloguj ponownie i spróbuj jeszcze raz."
+    },
+    "errors": {
+      "rateLimited": "Zbyt wiele prób. Poczekaj kilka minut i spróbuj ponownie.",
+      "rateLimitedSeconds": "Zbyt wiele prób. Poczekaj {{seconds}} sekund i spróbuj ponownie.",
+      "rateLimitedMinutes": "Zbyt wiele prób. Poczekaj około {{minutes}} minut i spróbuj ponownie.",
+      "serviceUnavailable": "Ochrona uwierzytelniania jest tymczasowo niedostępna. Spróbuj ponownie za chwilę."
     }
   },
   "setup": {

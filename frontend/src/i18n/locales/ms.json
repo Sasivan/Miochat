@@ -218,6 +218,12 @@
       "tooManyAttempts": "Terlalu banyak percubaan. Tunggu beberapa minit dan cuba lagi.",
       "unavailable": "Pengesahan identiti tidak tersedia sekarang. Cuba lagi sebentar lagi.",
       "noMethod": "Akaun ini tidak dapat mengesahkan identitinya di sini. Log keluar, log masuk semula, kemudian cuba lagi."
+    },
+    "errors": {
+      "rateLimited": "Terlalu banyak percubaan. Sila tunggu beberapa minit dan cuba lagi.",
+      "rateLimitedSeconds": "Terlalu banyak percubaan. Sila tunggu {{seconds}} saat dan cuba lagi.",
+      "rateLimitedMinutes": "Terlalu banyak percubaan. Sila tunggu kira-kira {{minutes}} minit dan cuba lagi.",
+      "serviceUnavailable": "Perlindungan pengesahan tidak tersedia buat sementara waktu. Sila cuba sebentar lagi."
     }
   },
   "setup": {

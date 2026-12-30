@@ -726,8 +726,7 @@ router.post(
   async (req, res) => {
     try {
       const files = req.files as
-        | Record<string, Express.Multer.File[]>
-        | undefined;
+        Record<string, Express.Multer.File[]> | undefined;
       const uploaded = files?.file?.[0] ?? files?.document?.[0];
       if (!uploaded) {
         res.status(400).json({
@@ -851,8 +850,7 @@ router.post(
   async (req, res) => {
     try {
       const files = req.files as
-        | Record<string, Express.Multer.File[]>
-        | undefined;
+        Record<string, Express.Multer.File[]> | undefined;
       const uploaded = files?.media?.[0] ?? files?.file?.[0];
       if (!uploaded) {
         res.status(400).json({
@@ -952,7 +950,8 @@ router.post(
       logger.error('Local media processing error:', error);
       res.status(500).json({
         success: false,
-        error: error instanceof Error ? error.message : 'Media processing failed',
+        error:
+          error instanceof Error ? error.message : 'Media processing failed',
       });
     }
   }

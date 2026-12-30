@@ -498,7 +498,7 @@ app.use(express.urlencoded({ extended: true }));
 // These routes are intentionally outside /api so deployment probes do not
 // depend on API rate limits or optional provider configuration.
 app.use('/health', healthRoutes);
-app.use('/api/health', healthRoutes);
+app.use('/api/health', (req, res, next) => healthRoutes(req, res, next));
 
 // Static files are served by a separate frontend server on port 8080
 // Backend only serves API endpoints

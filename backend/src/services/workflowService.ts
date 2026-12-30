@@ -34,7 +34,10 @@ import {
   startAgentRun,
   type AgentStepPlanner,
 } from './agentExecutionService.js';
-import { getCustomAgent, type AgentPermissionMode } from './customAgentService.js';
+import {
+  getCustomAgent,
+  type AgentPermissionMode,
+} from './customAgentService.js';
 import { encryptionService } from './encryptionService.js';
 import { recordAuditEvent } from './securityAuditService.js';
 import { getStage5Database } from './stage5Store.js';
@@ -42,17 +45,12 @@ import {
   createPendingApproval,
   decideApproval,
 } from './toolApprovalService.js';
+import { actorCanUseTools } from './toolGatewayService.js';
 import { executeRegistryTool } from './toolRegistryService.js';
 
 export type WorkflowStepType = 'agent' | 'tool' | 'condition';
 export type ConditionOp =
-  | 'eq'
-  | 'neq'
-  | 'contains'
-  | 'exists'
-  | 'truthy'
-  | 'gt'
-  | 'lt';
+  'eq' | 'neq' | 'contains' | 'exists' | 'truthy' | 'gt' | 'lt';
 
 export interface WorkflowConditionExpr {
   left: string;
@@ -93,11 +91,7 @@ export interface Workflow {
 }
 
 export type WorkflowRunStatus =
-  | 'running'
-  | 'awaiting_approval'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
+  'running' | 'awaiting_approval' | 'completed' | 'failed' | 'cancelled';
 
 export interface WorkflowPendingApproval {
   kind: 'tool' | 'agent';
@@ -244,12 +238,79 @@ function mapWorkflowRunRow(row: StoredWorkflowRunRow): WorkflowRun {
   };
 }
 
+function getWorkflowStepTargets(step: WorkflowStep): string[] {
+  const targets: string[] = [];
+  if (step.type === 'condition') {
+    if (step.thenStepId) targets.push(step.thenStepId);
+    if (step.elseStepId) targets.push(step.elseStepId);
+    if (step.nextStepId) targets.push(step.nextStepId);
+  } else if (step.nextStepId) {
+    targets.push(step.nextStepId);
+  }
+  return targets;
+}
+
+export function findWorkflowCyclePath(
+  steps: readonly WorkflowStep[]
+): string[] | null {
+  const adjacency = new Map<string, string[]>();
+  for (const step of steps) {
+    adjacency.set(step.id, []);
+  }
+  for (const step of steps) {
+    const outgoing = adjacency.get(step.id)!;
+    for (const target of getWorkflowStepTargets(step)) {
+      if (adjacency.has(target)) {
+        outgoing.push(target);
+      }
+    }
+  }
+
+  const state = new Map<string, 0 | 1 | 2>();
+  const stack: string[] = [];
+
+  const dfs = (nodeId: string): string[] | null => {
+    const current = state.get(nodeId) ?? 0;
+    if (current === 1) {
+      const idx = stack.indexOf(nodeId);
+      return [...stack.slice(Math.max(0, idx)), nodeId];
+    }
+    if (current === 2) return null;
+
+    state.set(nodeId, 1);
+    stack.push(nodeId);
+    for (const nextId of adjacency.get(nodeId) ?? []) {
+      const cycle = dfs(nextId);
+      if (cycle) return cycle;
+    }
+    stack.pop();
+    state.set(nodeId, 2);
+    return null;
+  };
+
+  for (const step of steps) {
+    if ((state.get(step.id) ?? 0) === 0) {
+      const cycle = dfs(step.id);
+      if (cycle) return cycle;
+    }
+  }
+  return null;
+}
+
+export function detectWorkflowCycle(steps: readonly WorkflowStep[]): boolean {
+  return findWorkflowCyclePath(steps) !== null;
+}
+
 async function validateSteps(
   userId: string,
-  rawSteps: unknown
+  rawSteps: unknown,
+  options: { strictDag?: boolean } = {}
 ): Promise<WorkflowStep[]> {
   if (!Array.isArray(rawSteps) || rawSteps.length === 0) {
-    throw new ResourcePolicyError('Workflow must define at least one step', 400);
+    throw new ResourcePolicyError(
+      'Workflow must define at least one step',
+      400
+    );
   }
   if (rawSteps.length > MAX_WORKFLOW_STEPS) {
     throw new ResourcePolicyError(
@@ -262,7 +323,10 @@ async function validateSteps(
   const steps: WorkflowStep[] = [];
   for (const item of rawSteps) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      throw new ResourcePolicyError('Each workflow step must be an object', 400);
+      throw new ResourcePolicyError(
+        'Each workflow step must be an object',
+        400
+      );
     }
     const raw = item as Record<string, unknown>;
     const id = typeof raw.id === 'string' ? raw.id.trim() : '';
@@ -311,8 +375,7 @@ async function validateSteps(
     };
 
     if (type === 'agent') {
-      const agentId =
-        typeof raw.agentId === 'string' ? raw.agentId.trim() : '';
+      const agentId = typeof raw.agentId === 'string' ? raw.agentId.trim() : '';
       if (!agentId) {
         throw new ResourcePolicyError(
           `Agent step "${id}" requires agentId`,
@@ -406,6 +469,16 @@ async function validateSteps(
     }
   }
 
+  if (options.strictDag) {
+    const cyclePath = findWorkflowCyclePath(steps);
+    if (cyclePath) {
+      throw new ResourcePolicyError(
+        `Workflow graph contains a cycle: ${cyclePath.join(' -> ')}`,
+        400
+      );
+    }
+  }
+
   return steps;
 }
 
@@ -438,6 +511,7 @@ export async function createWorkflow(
     steps?: unknown;
     enabled?: unknown;
     maxRunTimeoutMs?: unknown;
+    strictDag?: unknown;
   }
 ): Promise<Workflow> {
   const db = getStage5Database();
@@ -453,13 +527,18 @@ export async function createWorkflow(
 
   const name = typeof input.name === 'string' ? input.name.trim() : '';
   if (!name || name.length > 120) {
-    throw new ResourcePolicyError('Workflow name must be 1-120 characters', 400);
+    throw new ResourcePolicyError(
+      'Workflow name must be 1-120 characters',
+      400
+    );
   }
   const description =
     typeof input.description === 'string'
       ? input.description.trim().slice(0, 1000)
       : '';
-  const steps = await validateSteps(userId, input.steps);
+  const steps = await validateSteps(userId, input.steps, {
+    strictDag: input.strictDag === true,
+  });
   const enabled = input.enabled === undefined ? true : input.enabled !== false;
   const maxRunTimeoutMs =
     input.maxRunTimeoutMs !== undefined
@@ -509,6 +588,7 @@ export async function updateWorkflow(
     steps?: unknown;
     enabled?: unknown;
     maxRunTimeoutMs?: unknown;
+    strictDag?: unknown;
   }
 ): Promise<Workflow | null> {
   const existing = await getWorkflow(userId, workflowId);
@@ -535,7 +615,9 @@ export async function updateWorkflow(
       : existing.description;
   const steps =
     input.steps !== undefined
-      ? await validateSteps(userId, input.steps)
+      ? await validateSteps(userId, input.steps, {
+          strictDag: input.strictDag === true,
+        })
       : existing.steps;
   const enabled =
     input.enabled === undefined ? existing.enabled : input.enabled !== false;
@@ -578,8 +660,14 @@ export async function deleteWorkflow(
   return result.changes > 0;
 }
 
-function resolveDotPath(scope: Record<string, unknown>, pathExpr: string): unknown {
-  const clean = pathExpr.trim().replace(/^\{\{|\}\}$/g, '').trim();
+function resolveDotPath(
+  scope: Record<string, unknown>,
+  pathExpr: string
+): unknown {
+  const clean = pathExpr
+    .trim()
+    .replace(/^\{\{|\}\}$/g, '')
+    .trim();
   const parts = clean.split('.').filter(Boolean);
   let cursor: unknown = scope;
   for (const segment of parts) {
@@ -608,7 +696,8 @@ function renderTemplateValue(
   scope: Record<string, unknown>
 ): unknown {
   if (typeof value === 'string') return renderTemplateString(value, scope);
-  if (Array.isArray(value)) return value.map(item => renderTemplateValue(item, scope));
+  if (Array.isArray(value))
+    return value.map(item => renderTemplateValue(item, scope));
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
@@ -881,7 +970,10 @@ async function driveWorkflowRun(options: {
             break;
           }
 
-          if (agentRun.status === 'awaiting_approval' && agentRun.pendingApproval) {
+          if (
+            agentRun.status === 'awaiting_approval' &&
+            agentRun.pendingApproval
+          ) {
             pausedPending = {
               kind: 'agent',
               approvalId: agentRun.pendingApproval.approvalId,
@@ -897,7 +989,8 @@ async function driveWorkflowRun(options: {
             succeeded = true;
             break;
           }
-          lastError = agentRun.error ?? `Agent run ended with ${agentRun.status}`;
+          lastError =
+            agentRun.error ?? `Agent run ended with ${agentRun.status}`;
         }
 
         if (pausedPending) {
@@ -987,7 +1080,11 @@ async function driveWorkflowRun(options: {
           timeoutMs: step.timeoutMs ?? 15_000,
           signal: controller.signal,
         });
-        if (lastRes.ok || lastRes.errorCode === 'APPROVAL_REQUIRED' || lastRes.errorCode === 'PERMISSION_DENIED') {
+        if (
+          lastRes.ok ||
+          lastRes.errorCode === 'APPROVAL_REQUIRED' ||
+          lastRes.errorCode === 'PERMISSION_DENIED'
+        ) {
           break;
         }
       }
@@ -1082,7 +1179,7 @@ async function driveWorkflowRun(options: {
       typeof variables.lastOutput === 'string'
         ? variables.lastOutput
         : stepResults.length > 0
-          ? stepResults[stepResults.length - 1].output ?? ''
+          ? (stepResults[stepResults.length - 1].output ?? '')
           : '';
 
     updateWorkflowRunRow(runId, actor.userId, {
@@ -1277,7 +1374,10 @@ export async function approveWorkflowRun(options: {
       { approve: options.approve, scope }
     );
     if (!decided) {
-      throw new ResourcePolicyError('Pending approval already resolved or expired', 409);
+      throw new ResourcePolicyError(
+        'Pending approval already resolved or expired',
+        409
+      );
     }
     if (!options.approve) {
       stepResults.push({
@@ -1308,7 +1408,11 @@ export async function approveWorkflowRun(options: {
       steps: Object.fromEntries(
         stepResults.map(r => [
           r.stepId,
-          { output: r.output ?? '', status: r.status, ok: r.status === 'succeeded' },
+          {
+            output: r.output ?? '',
+            status: r.status,
+            ok: r.status === 'succeeded',
+          },
         ])
       ),
     };
@@ -1316,6 +1420,18 @@ export async function approveWorkflowRun(options: {
       step.argsTemplate ?? {},
       scopeVars
     ) as Record<string, unknown>;
+    if (!(await actorCanUseTools(options.actor))) {
+      throw new ResourcePolicyError(
+        'Tool access is disabled for this account',
+        403
+      );
+    }
+    if (step.permissionMode === 'restricted') {
+      throw new ResourcePolicyError(
+        `Tool step "${step.id}" is configured as restricted and cannot execute mutating tools`,
+        403
+      );
+    }
     const toolRes = await executeRegistryTool({
       actor: options.actor,
       toolName: step.toolName!,
@@ -1362,8 +1478,7 @@ export async function approveWorkflowRun(options: {
     variables.lastOutput = toolRes.outputText;
   }
 
-  const nextId =
-    step.nextStepId ?? nextDefaultStepId(workflow.steps, step.id);
+  const nextId = step.nextStepId ?? nextDefaultStepId(workflow.steps, step.id);
 
   updateWorkflowRunRow(run.id, options.actor.userId, {
     status: 'running',
@@ -1395,7 +1510,9 @@ export async function cancelWorkflowRun(
   if (active) {
     active.controller.abort(new Error('Workflow cancelled by user'));
     if (active.activeAgentRunId) {
-      await cancelAgentRun(userId, active.activeAgentRunId).catch(() => undefined);
+      await cancelAgentRun(userId, active.activeAgentRunId).catch(
+        () => undefined
+      );
     }
   }
 
@@ -1405,7 +1522,10 @@ export async function cancelWorkflowRun(
     );
   }
 
-  if (existing.status === 'running' || existing.status === 'awaiting_approval') {
+  if (
+    existing.status === 'running' ||
+    existing.status === 'awaiting_approval'
+  ) {
     updateWorkflowRunRow(runId, userId, {
       status: 'cancelled',
       currentStepId: null,

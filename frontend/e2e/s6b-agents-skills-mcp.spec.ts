@@ -407,7 +407,10 @@ async function installS6BMocks(page: Page) {
       });
       return;
     }
-    if (path.match(/^\/api\/skills\/[^/]+\/framed$/) && req.method() === 'GET') {
+    if (
+      path.match(/^\/api\/skills\/[^/]+\/framed$/) &&
+      req.method() === 'GET'
+    ) {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -600,8 +603,7 @@ test('S6B: Custom Agents Hub CRUD, live SSE approval flow, and run history', asy
   expect(pageErrors).toEqual([]);
   const s6bConsoleErrors = consoleErrors.filter(
     text =>
-      !text.includes('404 (Not Found)') &&
-      !text.includes('status code 404')
+      !text.includes('404 (Not Found)') && !text.includes('status code 404')
   );
   expect(s6bConsoleErrors).toEqual([]);
 });

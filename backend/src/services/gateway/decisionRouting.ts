@@ -177,7 +177,9 @@ export class DecisionRoutingService {
           );
         }
         if (selected.availability === 'unavailable') {
-          warnings.push(`Manual model "${selected.key}" is marked unavailable.`);
+          warnings.push(
+            `Manual model "${selected.key}" is marked unavailable.`
+          );
         }
         if (this.router.isInCooldown(selected.key, nowMs)) {
           warnings.push(
@@ -203,8 +205,8 @@ export class DecisionRoutingService {
         substituted: false,
         compatible: Boolean(
           selected &&
-            selected.availability !== 'unavailable' &&
-            incompatible.length === 0
+          selected.availability !== 'unavailable' &&
+          incompatible.length === 0
         ),
         incompatibleCapabilities: incompatible,
         decisionEngine: 'manual-override',
@@ -324,7 +326,11 @@ export class DecisionRoutingService {
       const decisionBoost =
         evaluatorOutput?.preferredModelKey === rec.key
           ? 0.25
-          : clamp(evaluatorOutput?.scoreAdjustments?.[rec.key] ?? 0, -0.25, 0.25);
+          : clamp(
+              evaluatorOutput?.scoreAdjustments?.[rec.key] ?? 0,
+              -0.25,
+              0.25
+            );
 
       const score = Number(
         (
@@ -340,9 +346,7 @@ export class DecisionRoutingService {
 
       const reasons = [
         `task(${taskCategory})=${taskScore}`,
-        ...(verifiedBoost > 0
-          ? [`verified=+${verifiedBoost.toFixed(3)}`]
-          : []),
+        ...(verifiedBoost > 0 ? [`verified=+${verifiedBoost.toFixed(3)}`] : []),
         ...(prefBoost > 0 ? ['preferred=+0.080'] : []),
         ...(decisionBoost !== 0
           ? [
@@ -399,7 +403,7 @@ export class DecisionRoutingService {
       request.mode === 'automatic' &&
       Boolean(
         request.selectedModelKey &&
-          request.selectedModelKey.trim() !== winner.key
+        request.selectedModelKey.trim() !== winner.key
       );
 
     return {

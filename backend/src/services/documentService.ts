@@ -814,18 +814,28 @@ export class DocumentService {
     document: Document,
     spec: Readonly<EmbeddingExecutionSpec>
   ): DocumentChunk[] {
-    const chunks: DocumentChunk[] = [];
-    const appendChunk = (chunk: DocumentChunk): void => {
-      if (chunks.length >= MAX_VECTOR_RESOURCE_INDEX_ENTRIES) {
-        throw new DocumentChunkLimitError(chunks.length + 1);
+    const pendingChunks: Array<{
+      content: string;
+      chunkIndex: number;
+      startChar: number;
+      endChar: number;
+    }> = [];
+    const appendChunk = (chunk: {
+      content: string;
+      chunkIndex: number;
+      startChar: number;
+      endChar: number;
+    }): void => {
+      if (pendingChunks.length >= MAX_VECTOR_RESOURCE_INDEX_ENTRIES) {
+        throw new DocumentChunkLimitError(pendingChunks.length + 1);
       }
-      chunks.push(chunk);
+      pendingChunks.push(chunk);
     };
     const chunkSize = spec.chunkSize;
     const overlap = spec.chunkOverlap;
 
     const text = document.content?.trim();
-    if (!text) return chunks;
+    if (!text) return [];
 
     // Helper function to calculate overlap word count based on character overlap
     const calculateOverlapWordCount = (
@@ -856,8 +866,6 @@ export class DocumentService {
 
           const content = currentChunk.trim();
           appendChunk({
-            id: deterministicDocumentChunkId(document.id, chunkIndex, content),
-            documentId: document.id,
             content,
             chunkIndex: chunkIndex++,
             startChar: Math.max(0, chunkStart),
@@ -894,8 +902,6 @@ export class DocumentService {
 
       const content = currentChunk.trim();
       appendChunk({
-        id: deterministicDocumentChunkId(document.id, chunkIndex, content),
-        documentId: document.id,
         content,
         chunkIndex: chunkIndex,
         startChar: Math.max(0, chunkStart),
@@ -903,7 +909,18 @@ export class DocumentService {
       });
     }
 
-    return chunks;
+    return pendingChunks.map(chunk => ({
+      id: deterministicDocumentChunkId(
+        document.id,
+        chunk.chunkIndex,
+        chunk.content
+      ),
+      documentId: document.id,
+      content: chunk.content,
+      chunkIndex: chunk.chunkIndex,
+      startChar: chunk.startChar,
+      endChar: chunk.endChar,
+    }));
   }
 
   private async generateEmbeddingForText(

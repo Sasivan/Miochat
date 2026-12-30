@@ -323,6 +323,20 @@ export class EncryptionService {
     }
   }
 
+  private resemblesEncryptedTextEnvelope(value: string): boolean {
+    const parts = value.split(':');
+    if (parts.length !== 3) return false;
+    const [ivHex, authTagHex, payloadHex] = parts;
+    return (
+      (/^[a-fA-F0-9]{32}$/.test(ivHex) &&
+        /^[a-fA-F0-9]{32}$/.test(authTagHex)) ||
+      parts.every(part => part.length >= 16 && /^[a-fA-F0-9]+$/.test(part)) ||
+      (ivHex.length === 32 &&
+        authTagHex.length === 32 &&
+        /^[a-fA-F0-9]*$/.test(payloadHex))
+    );
+  }
+
   /**
    * Decrypt encrypted text data
    */
@@ -337,12 +351,16 @@ export class EncryptionService {
       return encryptedData;
     }
 
+    if (this.resemblesEncryptedTextEnvelope(encryptedData)) {
+      return this.decryptAuthenticated(encryptedData);
+    }
+
     try {
       return this.decryptAuthenticated(encryptedData);
-    } catch (error) {
-      logger.error('Decryption error:', error);
-      logger.warn('Treating as unencrypted data for backward compatibility');
-      return encryptedData; // Return original data if decryption fails
+    } catch {
+      // Value does not match an encrypted envelope format (e.g., URL or
+      // legacy plaintext containing colons).
+      return encryptedData;
     }
   }
 

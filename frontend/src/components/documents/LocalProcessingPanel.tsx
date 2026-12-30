@@ -42,9 +42,11 @@ import {
 } from '@/utils/documentUploadTypes';
 import { extractApiError } from '@/utils/gatewayIntelligence';
 import {
+  clampProcessingProgress,
   isProcessingJobExpiredError,
   isTerminalProcessingStatus,
   markProcessingJobExpired,
+  normalizeMediaPayload,
   upsertProcessingJobRecord,
 } from '@/utils/processingJobs';
 import type {
@@ -75,7 +77,11 @@ function formatSeconds(value: number | null | undefined): string {
   return `${value.toFixed(1)}s`;
 }
 
-export function LocalProcessingPanel({ compact = false }: { compact?: boolean }) {
+export function LocalProcessingPanel({
+  compact = false,
+}: {
+  compact?: boolean;
+}) {
   const { t } = useTranslation();
   const docInputRef = useRef<HTMLInputElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
@@ -180,7 +186,10 @@ export function LocalProcessingPanel({ compact = false }: { compact?: boolean })
     try {
       const res = await documentsApi.processDocument(file);
       if (res.success && res.data) {
-        const record = { ...res.data, filename: res.data.filename ?? file.name };
+        const record = {
+          ...res.data,
+          filename: res.data.filename ?? file.name,
+        };
         setJobs(prev => upsertProcessingJobRecord(prev, record));
         setExpandedJobId(record.id);
         toast.success(
@@ -243,7 +252,10 @@ export function LocalProcessingPanel({ compact = false }: { compact?: boolean })
     try {
       const res = await documentsApi.processMedia(file);
       if (res.success && res.data) {
-        const record = { ...res.data, filename: res.data.filename ?? file.name };
+        const record = {
+          ...res.data,
+          filename: res.data.filename ?? file.name,
+        };
         setJobs(prev => upsertProcessingJobRecord(prev, record));
         setExpandedJobId(record.id);
         toast.success(
@@ -384,7 +396,9 @@ export function LocalProcessingPanel({ compact = false }: { compact?: boolean })
         {
           key: 'tesseract',
           label: 'Tesseract OCR',
-          ready: Boolean(capabilities.document?.tesseract || capabilities.media?.tesseract),
+          ready: Boolean(
+            capabilities.document?.tesseract || capabilities.media?.tesseract
+          ),
         },
         {
           key: 'ffmpeg',
@@ -401,7 +415,7 @@ export function LocalProcessingPanel({ compact = false }: { compact?: boolean })
           label: 'whisper.cpp',
           ready: Boolean(
             capabilities.media?.whisperCpp &&
-              capabilities.media?.whisperModelConfigured
+            capabilities.media?.whisperModelConfigured
           ),
         },
       ]
@@ -553,7 +567,7 @@ export function LocalProcessingPanel({ compact = false }: { compact?: boolean })
               ? job.result
               : null;
             const mediaPayload = isMediaPayload(job.result)
-              ? job.result
+              ? normalizeMediaPayload(job.result)
               : null;
 
             return (
@@ -574,7 +588,7 @@ export function LocalProcessingPanel({ compact = false }: { compact?: boolean })
                         {job.filename}
                       </span>
                       <span className='shrink-0 font-mono text-[11px] tabular-nums text-gray-400 dark:text-dark-500'>
-                        {Math.round((job.progress ?? 0) * 100)}%
+                        {clampProcessingProgress(job.progress)}%
                       </span>
                     </div>
                     <div className='mt-0.5 flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-dark-500'>
@@ -612,7 +626,10 @@ export function LocalProcessingPanel({ compact = false }: { compact?: boolean })
                         className='text-xs font-medium text-primary-600 hover:underline dark:text-primary-400'
                       >
                         {isExpanded
-                          ? t('settings.documents.processing.hideResult', 'Hide')
+                          ? t(
+                              'settings.documents.processing.hideResult',
+                              'Hide'
+                            )
                           : t(
                               'settings.documents.processing.inspectResult',
                               'Inspect'
@@ -655,10 +672,7 @@ export function LocalProcessingPanel({ compact = false }: { compact?: boolean })
                       }
                       className='font-medium underline underline-offset-2 shrink-0'
                     >
-                      {t(
-                        'settings.documents.processing.reupload',
-                        'Re-upload'
-                      )}
+                      {t('settings.documents.processing.reupload', 'Re-upload')}
                     </button>
                   </div>
                 )}
@@ -669,7 +683,10 @@ export function LocalProcessingPanel({ compact = false }: { compact?: boolean })
                     className='border-t border-gray-200 pt-2.5 space-y-2 text-xs dark:border-dark-300'
                   >
                     <div className='tabular-nums text-gray-600 dark:text-dark-600'>
-                      {t('settings.documents.processing.extractor', 'Extractor')}
+                      {t(
+                        'settings.documents.processing.extractor',
+                        'Extractor'
+                      )}
                       : {docPayload.document.extractor} ·{' '}
                       {t('settings.documents.processing.chunksCount', {
                         count: docPayload.chunks.length,
@@ -714,21 +731,22 @@ export function LocalProcessingPanel({ compact = false }: { compact?: boolean })
                   >
                     <div className='tabular-nums text-gray-600 dark:text-dark-600'>
                       {t('settings.documents.processing.duration', 'Duration')}:{' '}
-                      {formatSeconds(mediaPayload.media.durationSec)} ·{' '}
+                      {formatSeconds(mediaPayload.durationSec)} ·{' '}
                       {t(
                         'settings.documents.processing.transcriptionStatus',
                         'ASR'
                       )}
-                      : {mediaPayload.media.transcriptionStatus} ·{' '}
-                      {mediaPayload.media.frames.length}{' '}
+                      : {mediaPayload.transcriptionStatus} ·{' '}
+                      {mediaPayload.frames.length}{' '}
                       {t('settings.documents.processing.framesLabel', 'frames')}
                     </div>
-                    {mediaPayload.media.warnings.length > 0 && (
+                    {mediaPayload.warnings.length > 0 && (
                       <p className='text-amber-700 dark:text-amber-300'>
-                        {mediaPayload.media.warnings.join(' · ')}
+                        {mediaPayload.warnings.join(' · ')}
                       </p>
                     )}
-                    {mediaPayload.media.transcript && (
+                    {(mediaPayload.transcriptText ||
+                      mediaPayload.transcriptReason) && (
                       <div>
                         <p className='font-medium text-gray-800 dark:text-gray-200 mb-1'>
                           {t(
@@ -737,11 +755,12 @@ export function LocalProcessingPanel({ compact = false }: { compact?: boolean })
                           )}
                         </p>
                         <p className='whitespace-pre-wrap text-gray-700 dark:text-dark-700'>
-                          {mediaPayload.media.transcript}
+                          {mediaPayload.transcriptText ||
+                            mediaPayload.transcriptReason}
                         </p>
                       </div>
                     )}
-                    {mediaPayload.media.frames.length > 0 && (
+                    {mediaPayload.frames.length > 0 && (
                       <div className='space-y-1'>
                         <p className='font-medium text-gray-800 dark:text-gray-200'>
                           {t(
@@ -749,13 +768,14 @@ export function LocalProcessingPanel({ compact = false }: { compact?: boolean })
                             'Frames & OCR Timeline'
                           )}
                         </p>
-                        {mediaPayload.media.frames.slice(0, 4).map(frame => (
+                        {mediaPayload.frames.slice(0, 4).map(frame => (
                           <div
                             key={`${frame.index}-${frame.timestampSec}`}
                             className='flex items-start justify-between gap-3 border-t border-gray-100 py-1 dark:border-dark-200'
                           >
                             <span className='font-mono tabular-nums text-gray-500 dark:text-dark-500'>
-                              {formatSeconds(frame.timestampSec)}
+                              {frame.timestamp ||
+                                formatSeconds(frame.timestampSec)}
                             </span>
                             <span className='min-w-0 flex-1 text-gray-700 dark:text-dark-700'>
                               {frame.ocrText || frame.visualSummary || '—'}

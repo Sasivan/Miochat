@@ -218,6 +218,12 @@
       "tooManyAttempts": "Te veel pogingen. Wacht een paar minuten en probeer het opnieuw.",
       "unavailable": "Identiteitsbevestiging is nu niet beschikbaar. Probeer het zo opnieuw.",
       "noMethod": "Dit account kan zijn identiteit hier niet bevestigen. Log uit, log opnieuw in en probeer het dan opnieuw."
+    },
+    "errors": {
+      "rateLimited": "Te veel pogingen. Wacht een paar minuten en probeer het opnieuw.",
+      "rateLimitedSeconds": "Te veel pogingen. Wacht {{seconds}} seconden en probeer het opnieuw.",
+      "rateLimitedMinutes": "Te veel pogingen. Wacht ongeveer {{minutes}} minuten en probeer het opnieuw.",
+      "serviceUnavailable": "Authenticatiebeveiliging is tijdelijk niet beschikbaar. Probeer het zo meteen opnieuw."
     }
   },
   "setup": {

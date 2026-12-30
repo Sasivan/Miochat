@@ -47,13 +47,31 @@ import { requireAdmin, type AuthenticatedRequest } from '../middleware/auth.js';
 import { userModel } from '../models/userModel.js';
 import { isPluginConnectionVariableForPlugin } from '../utils/pluginConnectionVariables.js';
 import {
+  buildPluginModelDiscoveryHeaders,
   inferPluginApiMode,
   PLUGIN_MODEL_DISCOVERY_VARIABLES,
+  pluginRequiresApiKey,
+  resolvePluginApiConfig,
+  resolvePluginModelsEndpoint,
+  validatePluginModel,
 } from '../utils/pluginValidation.js';
 import type { PluginVariableDefinition } from '../types/index.js';
 import pluginUsageService, {
   type PluginUsageAnalytics,
 } from '../services/pluginUsageService.js';
+import {
+  createSsrfSafeDispatcher,
+  sanitizeCustomHeaders,
+  SsrfValidationError,
+  validateProviderUrl,
+  validateProviderUrlResolved,
+} from '../services/gateway/ssrfGuard.js';
+import {
+  isProviderHttpError,
+  isProviderTimeout,
+  providerRequest,
+} from '../utils/providerFetch.js';
+import { hasUnresolvedAccountId } from '../utils/cloudflareWorkersAi.js';
 
 const router = express.Router();
 
@@ -234,7 +252,9 @@ router.get(
       // Keep provider catalogs current: a stale or never-discovered model list
       // is refreshed here so a browser reload reflects the provider's models.
       await pluginService.refreshStaleModels(userId).catch(() => {});
-      const plugins = await pluginService.getAllPlugins(userId);
+      const plugins = (await pluginService.getAllPlugins(userId)).map(p =>
+        pluginService.enrichPluginCatalog(p)
+      );
       res.json({
         success: true,
         data: plugins,
@@ -253,9 +273,9 @@ router.get(
   '/active',
   async (req: Request, res: Response<ApiResponse<Plugin[]>>): Promise<void> => {
     try {
-      const activePlugins = await pluginService.getActivePlugins(
-        getRequestUserId(req)
-      );
+      const activePlugins = (
+        await pluginService.getActivePlugins(getRequestUserId(req))
+      ).map(p => pluginService.enrichPluginCatalog(p));
 
       res.json({
         success: true,
@@ -284,7 +304,9 @@ router.get(
 
       res.json({
         success: true,
-        data: activePlugin,
+        data: activePlugin
+          ? pluginService.enrichPluginCatalog(activePlugin)
+          : null,
       });
     } catch (error: unknown) {
       res.status(500).json({
@@ -410,7 +432,7 @@ router.get(
 
       res.json({
         success: true,
-        data: plugin,
+        data: pluginService.enrichPluginCatalog(plugin),
       });
     } catch (error: unknown) {
       res.status(500).json({
@@ -539,7 +561,7 @@ router.post(
 
       res.json({
         success: true,
-        data: plugin,
+        data: pluginService.enrichPluginCatalog(plugin),
       });
     } catch (error: unknown) {
       const errorMessage = getErrorMessage(error, 'Failed to install plugin');
@@ -560,6 +582,339 @@ router.post(
           error: errorMessage,
         });
       }
+    }
+  }
+);
+
+const CUSTOM_PROVIDER_PRESETS: Record<
+  string,
+  {
+    id: string;
+    name: string;
+    baseUrl: string;
+    apiMode: 'chat_completions' | 'responses';
+    apiPath: string;
+    authHeader: string;
+    authPrefix: string;
+    keyEnv: string;
+    noAuthRequired: boolean;
+    freeTierStatus: 'free' | 'trial' | 'paid' | 'local' | 'unknown';
+    manualModels: string[];
+  }
+> = {
+  'nvidia-nim': {
+    id: 'nvidia',
+    name: 'NVIDIA NIM',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    apiMode: 'chat_completions',
+    apiPath: '/chat/completions',
+    authHeader: 'Authorization',
+    authPrefix: 'Bearer ',
+    keyEnv: 'NVIDIA_API_KEY',
+    noAuthRequired: false,
+    freeTierStatus: 'free',
+    manualModels: [
+      'meta/llama-3.3-70b-instruct',
+      'deepseek-ai/deepseek-r1',
+      'qwen/qwen2.5-coder-32b-instruct',
+      'nvidia/llama-3.1-nemotron-70b-instruct',
+    ],
+  },
+  'open-webui': {
+    id: 'open-webui-compat',
+    name: 'Open WebUI Compatible',
+    baseUrl: 'http://localhost:3000/api',
+    apiMode: 'chat_completions',
+    apiPath: '/chat/completions',
+    authHeader: 'Authorization',
+    authPrefix: 'Bearer ',
+    keyEnv: 'OPEN_WEBUI_API_KEY',
+    noAuthRequired: false,
+    freeTierStatus: 'unknown',
+    manualModels: ['llama3.2:latest'],
+  },
+  freellmapi: {
+    id: 'freellmapi',
+    name: 'FreeLLMAPI Proxy',
+    baseUrl: 'http://localhost:31415/v1',
+    apiMode: 'chat_completions',
+    apiPath: '/chat/completions',
+    authHeader: '',
+    authPrefix: '',
+    keyEnv: '',
+    noAuthRequired: true,
+    freeTierStatus: 'unknown',
+    manualModels: ['auto'],
+  },
+};
+
+function loopbackSsrfOptionsForUrl(rawUrl: string): {
+  allowInsecureHttp: boolean;
+  allowedPrivateHosts: string[];
+} {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    const isLoopback =
+      host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    return isLoopback
+      ? {
+          allowInsecureHttp: parsed.protocol === 'http:',
+          allowedPrivateHosts: [host],
+        }
+      : { allowInsecureHttp: false, allowedPrivateHosts: [] };
+  } catch {
+    return { allowInsecureHttp: false, allowedPrivateHosts: [] };
+  }
+}
+
+// Create or update a guided OpenAI-compatible custom provider
+router.post(
+  '/custom',
+  requireAdmin,
+  pluginRateLimit,
+  async (req: Request, res: Response<ApiResponse<Plugin>>): Promise<void> => {
+    try {
+      const userId = getRequestUserId(req);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const presetKey =
+        typeof body.preset === 'string' ? body.preset.trim() : '';
+      const preset = CUSTOM_PROVIDER_PRESETS[presetKey];
+
+      const id =
+        typeof body.id === 'string' && body.id.trim()
+          ? body.id.trim()
+          : (preset?.id ?? '');
+      const name =
+        typeof body.name === 'string' && body.name.trim()
+          ? body.name.trim()
+          : (preset?.name ?? id);
+      const baseUrl =
+        typeof body.baseUrl === 'string' && body.baseUrl.trim()
+          ? body.baseUrl.trim()
+          : (preset?.baseUrl ?? '');
+      const apiMode: 'chat_completions' | 'responses' =
+        body.apiMode === 'responses'
+          ? 'responses'
+          : body.apiMode === 'chat_completions'
+            ? 'chat_completions'
+            : (preset?.apiMode ?? 'chat_completions');
+      const apiPath =
+        typeof body.apiPath === 'string' && body.apiPath.trim()
+          ? body.apiPath.trim()
+          : (preset?.apiPath ??
+            (apiMode === 'responses' ? '/responses' : '/chat/completions'));
+
+      if (!id || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$/.test(id)) {
+        res.status(400).json({
+          success: false,
+          error:
+            'Provider ID must be 2–64 alphanumeric, dot, underscore, or hyphen characters',
+        });
+        return;
+      }
+      if (!name || name.length > 120) {
+        res.status(400).json({
+          success: false,
+          error: 'Provider name is required (max 120 characters)',
+        });
+        return;
+      }
+      if (!baseUrl) {
+        res.status(400).json({
+          success: false,
+          error: 'Base URL is required',
+        });
+        return;
+      }
+
+      const ssrfOpts = loopbackSsrfOptionsForUrl(baseUrl);
+      validateProviderUrl(baseUrl, ssrfOpts);
+
+      const resolved = resolvePluginApiConfig({
+        endpoint: baseUrl,
+        base_url: baseUrl,
+        api_path: apiPath,
+        api_mode: apiMode,
+      });
+
+      const noAuthRequired =
+        typeof body.noAuthRequired === 'boolean'
+          ? body.noAuthRequired
+          : (preset?.noAuthRequired ?? false);
+      const authHeader = noAuthRequired
+        ? ''
+        : typeof body.authHeader === 'string' && body.authHeader.trim()
+          ? body.authHeader.trim()
+          : (preset?.authHeader ?? 'Authorization');
+      const authPrefix = noAuthRequired
+        ? ''
+        : typeof body.authPrefix === 'string'
+          ? body.authPrefix
+          : (preset?.authPrefix ?? 'Bearer ');
+      const keyEnv = noAuthRequired
+        ? ''
+        : typeof body.keyEnv === 'string' && body.keyEnv.trim()
+          ? body.keyEnv.trim()
+          : (preset?.keyEnv ??
+            `${id.replace(/[^a-zA-Z0-9]+/g, '_').toUpperCase()}_API_KEY`);
+
+      let customHeaders: Record<string, string> | undefined;
+      if (body.customHeaders !== undefined) {
+        if (
+          typeof body.customHeaders !== 'object' ||
+          body.customHeaders === null ||
+          Array.isArray(body.customHeaders)
+        ) {
+          res.status(400).json({
+            success: false,
+            error: 'customHeaders must be a key-value map',
+          });
+          return;
+        }
+        customHeaders = sanitizeCustomHeaders(
+          body.customHeaders as Record<string, string>
+        );
+      }
+
+      const rawManualModels = Array.isArray(body.manualModels)
+        ? body.manualModels
+        : (preset?.manualModels ?? []);
+      const modelList: string[] = [];
+      const seenModels = new Set<string>();
+      for (const candidate of rawManualModels) {
+        if (typeof candidate !== 'string') continue;
+        const trimmed = candidate.trim();
+        if (!trimmed || seenModels.has(trimmed)) continue;
+        validatePluginModel(trimmed);
+        seenModels.add(trimmed);
+        modelList.push(trimmed);
+      }
+      if (modelList.length === 0) {
+        res.status(400).json({
+          success: false,
+          error: 'Provide at least one initial model identifier',
+        });
+        return;
+      }
+
+      const freeTierStatus =
+        body.freeTierStatus === 'free' ||
+        body.freeTierStatus === 'trial' ||
+        body.freeTierStatus === 'paid' ||
+        body.freeTierStatus === 'local' ||
+        body.freeTierStatus === 'unknown'
+          ? body.freeTierStatus
+          : (preset?.freeTierStatus ??
+            (ssrfOpts.allowedPrivateHosts.length > 0 ? 'local' : 'unknown'));
+
+      const definition: Plugin = {
+        id,
+        name,
+        type: 'completion',
+        endpoint: resolved.endpoint,
+        base_url: baseUrl.replace(/\/+$/, ''),
+        api_path: apiPath.startsWith('/') ? apiPath : `/${apiPath}`,
+        api_mode: resolved.apiMode,
+        auth: {
+          header: authHeader,
+          prefix: authPrefix,
+          key_env: keyEnv,
+        },
+        model_map: modelList,
+        ...(customHeaders && Object.keys(customHeaders).length > 0
+          ? { custom_headers: customHeaders }
+          : {}),
+        free_tier_status: freeTierStatus,
+        pricing_source:
+          freeTierStatus === 'local'
+            ? 'Local self-hosted inference (₹0 API cost; hardware-dependent)'
+            : 'Custom provider configuration',
+        modalities: ['text'],
+        supports_tools: true,
+        supports_structured_output: true,
+        availability_status: 'active',
+        data_verified_at: new Date().toISOString().slice(0, 10),
+        variables: [
+          {
+            name: 'base_url',
+            type: 'string',
+            label: 'Base URL',
+            default: baseUrl.replace(/\/+$/, ''),
+          },
+          {
+            name: 'api_path',
+            type: 'string',
+            label: 'API Path',
+            default: apiPath.startsWith('/') ? apiPath : `/${apiPath}`,
+          },
+          {
+            name: 'api_mode',
+            type: 'select',
+            label: 'API Mode',
+            default: resolved.apiMode,
+            options: ['chat_completions', 'responses'],
+          },
+          {
+            name: 'temperature',
+            type: 'number',
+            label: 'Temperature',
+            default: 0.7,
+            min: 0,
+            max: 2,
+          },
+          {
+            name: 'max_tokens',
+            type: 'number',
+            label: 'Max Tokens',
+            default: 4096,
+            min: 1,
+            max: 128000,
+          },
+          {
+            name: 'stream',
+            type: 'boolean',
+            label: 'Stream Response',
+            default: true,
+          },
+        ],
+      };
+
+      const installed = await pluginService.installPlugin(definition, userId);
+
+      const apiKey =
+        typeof body.apiKey === 'string' && body.apiKey.trim()
+          ? body.apiKey.trim()
+          : undefined;
+      if (apiKey) {
+        const storedPlugin =
+          (await pluginService.getPlugin(installed.id, userId)) ?? installed;
+        await pluginCredentialsService.setApiKey(
+          installed.id,
+          apiKey,
+          userId,
+          await pluginService.getCredentialRoutingAuthFingerprint(
+            storedPlugin,
+            userId
+          )
+        );
+      }
+
+      const finalPlugin =
+        (await pluginService.getPlugin(installed.id, userId)) ?? installed;
+      res.json({
+        success: true,
+        data: pluginService.enrichPluginCatalog(finalPlugin),
+      });
+    } catch (error: unknown) {
+      if (error instanceof SsrfValidationError) {
+        res.status(400).json({ success: false, error: error.message });
+        return;
+      }
+      const message = getErrorMessage(error, 'Failed to save custom provider');
+      res
+        .status(message.includes('Invalid') ? 400 : 500)
+        .json({ success: false, error: message });
     }
   }
 );
@@ -1228,11 +1583,220 @@ router.delete(
   }
 );
 
+// Save user-registered manual model IDs for a plugin
+router.put(
+  '/:id/manual-models',
+  pluginRateLimit,
+  async (req: Request, res: Response<ApiResponse<Plugin>>): Promise<void> => {
+    try {
+      const id = req.params.id as string;
+      const userId = getRequestUserId(req);
+      const plugin = await pluginService.getPlugin(id, userId);
+      if (!plugin) {
+        res.status(404).json({ success: false, error: 'Plugin not found' });
+        return;
+      }
+
+      const { models } = (req.body ?? {}) as { models?: unknown };
+      if (!Array.isArray(models)) {
+        res.status(400).json({
+          success: false,
+          error: 'models must be an array of model identifier strings',
+        });
+        return;
+      }
+
+      await pluginService.setManualModels(id, models as string[], userId);
+      const updated = (await pluginService.getPlugin(id, userId)) ?? plugin;
+      res.json({
+        success: true,
+        data: pluginService.enrichPluginCatalog(updated),
+      });
+    } catch (error: unknown) {
+      const message = getErrorMessage(
+        error,
+        'Failed to save manual model identifiers'
+      );
+      res
+        .status(
+          message.includes('Invalid') || message.includes('must be') ? 400 : 500
+        )
+        .json({ success: false, error: message });
+    }
+  }
+);
+
+// Authenticated connection & health test for a configured plugin
+router.post(
+  '/:id/test',
+  pluginRateLimit,
+  async (
+    req: Request,
+    res: Response<
+      ApiResponse<{
+        reachable: boolean;
+        status: number;
+        statusLabel: string;
+        latencyMs: number;
+        discoveredCount: number;
+        endpoint: string;
+        error?: string;
+      }>
+    >
+  ): Promise<void> => {
+    try {
+      const id = req.params.id as string;
+      const userId = getRequestUserId(req);
+      const plugin = await pluginService.getPlugin(id, userId);
+      if (!plugin) {
+        res.status(404).json({ success: false, error: 'Plugin not found' });
+        return;
+      }
+
+      const pluginVars = await pluginService.getPluginVariables(plugin, userId);
+      const { endpoint: effectiveEndpoint } = resolvePluginApiConfig(
+        plugin,
+        pluginVars
+      );
+      if (hasUnresolvedAccountId(effectiveEndpoint)) {
+        res.status(400).json({
+          success: false,
+          error:
+            'Cloudflare Account ID (account_id variable) is required before testing this provider.',
+        });
+        return;
+      }
+
+      const modelsEndpoint = resolvePluginModelsEndpoint(
+        effectiveEndpoint,
+        typeof pluginVars.models_endpoint === 'string'
+          ? pluginVars.models_endpoint
+          : undefined
+      );
+      const apiKey = await pluginService.getApiKey(plugin, userId);
+      if (pluginRequiresApiKey(plugin) && !apiKey) {
+        res.json({
+          success: true,
+          data: {
+            reachable: false,
+            status: 0,
+            statusLabel: 'missing_credentials',
+            latencyMs: 0,
+            discoveredCount: 0,
+            endpoint: modelsEndpoint,
+            error: 'No API key configured for this provider.',
+          },
+        });
+        return;
+      }
+
+      const ssrfOpts = loopbackSsrfOptionsForUrl(modelsEndpoint);
+      await validateProviderUrlResolved(modelsEndpoint, ssrfOpts);
+      const dispatcher = createSsrfSafeDispatcher(ssrfOpts);
+      const headers = buildPluginModelDiscoveryHeaders(
+        plugin,
+        apiKey,
+        modelsEndpoint
+      );
+
+      const started = Date.now();
+      try {
+        const response = await providerRequest<{ data?: unknown[] } | null>({
+          url: modelsEndpoint,
+          method: 'GET',
+          headers,
+          timeoutMs: 5000,
+          maxResponseBytes: 512 * 1024,
+          dispatcher,
+        });
+        const latencyMs = Math.max(0, Date.now() - started);
+        const list = Array.isArray(response.data?.data)
+          ? response.data.data
+          : Array.isArray(response.data)
+            ? response.data
+            : [];
+        res.json({
+          success: true,
+          data: {
+            reachable: true,
+            status: response.status,
+            statusLabel: 'ok',
+            latencyMs,
+            discoveredCount: list.length,
+            endpoint: modelsEndpoint,
+          },
+        });
+      } catch (err: unknown) {
+        const latencyMs = Math.max(0, Date.now() - started);
+        if (isProviderHttpError(err)) {
+          const code = err.response.status;
+          const label =
+            code === 401
+              ? 'unauthorized'
+              : code === 403
+                ? 'forbidden'
+                : code === 429
+                  ? 'rate_limited'
+                  : `http_${code}`;
+          res.json({
+            success: true,
+            data: {
+              reachable: true,
+              status: code,
+              statusLabel: label,
+              latencyMs,
+              discoveredCount: 0,
+              endpoint: modelsEndpoint,
+              error: `Provider responded with HTTP ${code}`,
+            },
+          });
+          return;
+        }
+        if (isProviderTimeout(err)) {
+          res.json({
+            success: true,
+            data: {
+              reachable: false,
+              status: 0,
+              statusLabel: 'timeout',
+              latencyMs,
+              discoveredCount: 0,
+              endpoint: modelsEndpoint,
+              error: 'Request timed out after 5000ms',
+            },
+          });
+          return;
+        }
+        res.json({
+          success: true,
+          data: {
+            reachable: false,
+            status: 0,
+            statusLabel: 'network_error',
+            latencyMs,
+            discoveredCount: 0,
+            endpoint: modelsEndpoint,
+            error: getErrorMessage(err, 'Unable to reach provider endpoint'),
+          },
+        });
+      }
+    } catch (error: unknown) {
+      if (error instanceof SsrfValidationError) {
+        res.status(400).json({ success: false, error: error.message });
+        return;
+      }
+      res.status(500).json({
+        success: false,
+        error: getErrorMessage(error, 'Failed to test provider connection'),
+      });
+    }
+  }
+);
+
 /**
  * Probe a model endpoint server-side (avoids browser CORS) so onboarding can
  * verify a connection before enabling a plugin. Admin-only by design: the
- * server fetches an arbitrary admin-supplied URL, which is exactly the
- * authority an admin already has via plugin base_url variables.
+ * server validates the URL against SSRF rules before fetching.
  */
 router.post(
   '/probe-endpoint',
@@ -1280,27 +1844,22 @@ router.post(
           ? `${trimmed}/models`
           : `${trimmed}/v1/models`;
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
     try {
-      const response = await fetch(probeUrl, {
-        signal: controller.signal,
+      const ssrfOpts = loopbackSsrfOptionsForUrl(probeUrl);
+      await validateProviderUrlResolved(probeUrl, ssrfOpts);
+      const dispatcher = createSsrfSafeDispatcher(ssrfOpts);
+      const response = await providerRequest<string>({
+        url: probeUrl,
+        method: 'GET',
         headers: { Accept: 'application/json' },
+        timeoutMs: 5000,
+        maxResponseBytes: 262144,
+        responseType: 'text',
+        dispatcher,
       });
-      if (!response.ok) {
-        res.json({
-          success: true,
-          data: { reachable: false, models: [], kind: probeKind },
-          message: `Endpoint answered HTTP ${response.status}`,
-        });
-        return;
-      }
-      // Bound the body: a healthy model list is tiny, and the peer is not
-      // trusted just because an admin typed its URL.
-      const raw = (await response.text()).slice(0, 262144);
       let models: string[] = [];
       try {
-        const parsed = JSON.parse(raw) as {
+        const parsed = JSON.parse(response.data) as {
           data?: Array<{ id?: unknown }>;
           models?: Array<{ name?: unknown; model?: unknown }>;
         };
@@ -1331,13 +1890,23 @@ router.post(
         },
       });
     } catch (error: unknown) {
+      if (error instanceof SsrfValidationError) {
+        res.status(400).json({ success: false, error: error.message });
+        return;
+      }
+      if (isProviderHttpError(error)) {
+        res.json({
+          success: true,
+          data: { reachable: false, models: [], kind: probeKind },
+          message: `Endpoint answered HTTP ${error.response.status}`,
+        });
+        return;
+      }
       res.json({
         success: true,
         data: { reachable: false, models: [], kind: probeKind },
         message: getErrorMessage(error, 'Endpoint is not reachable'),
       });
-    } finally {
-      clearTimeout(timer);
     }
   }
 );

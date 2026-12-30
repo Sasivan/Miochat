@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 
+import { fetch as undiciFetch, type Dispatcher } from 'undici';
 import type { ChatMessage } from '../../types/index.js';
 import {
   convertGeminiResponse,
@@ -47,7 +48,25 @@ import {
   type ProviderAdapter,
   type ProviderAdapterConfig,
 } from './contract.js';
-import { sanitizeCustomHeaders, validateProviderUrl } from './ssrfGuard.js';
+import {
+  createSsrfSafeDispatcher,
+  sanitizeCustomHeaders,
+  validateProviderUrl,
+  validateProviderUrlResolved,
+  type SsrfGuardOptions,
+} from './ssrfGuard.js';
+
+const NATIVE_FETCH = globalThis.fetch;
+
+async function ensureSafeProviderUrl(
+  rawUrl: string,
+  options: SsrfGuardOptions
+): Promise<void> {
+  validateProviderUrl(rawUrl, options);
+  if (globalThis.fetch === NATIVE_FETCH) {
+    await validateProviderUrlResolved(rawUrl, options);
+  }
+}
 
 function normalizeFinishReason(value: unknown): NormalizedFinishReason {
   if (value === 'stop' || value === 'length' || value === 'tool_calls') {
@@ -82,7 +101,9 @@ function buildAuthHeaders(
   return headers;
 }
 
-function toChatMessages(messages: readonly NormalizedChatMessage[]): ChatMessage[] {
+function toChatMessages(
+  messages: readonly NormalizedChatMessage[]
+): ChatMessage[] {
   return messages.map((msg, index) => ({
     id: `gw-msg-${index}`,
     role: msg.role,
@@ -112,6 +133,7 @@ async function fetchStreamingWithClassification(options: {
   providerId: string;
   model: string;
   knownSecrets: ReadonlyArray<string | undefined>;
+  dispatcher?: Dispatcher;
 }): Promise<Response> {
   const signals: AbortSignal[] = [];
   if (options.signal) signals.push(options.signal);
@@ -125,11 +147,14 @@ async function fetchStreamingWithClassification(options: {
       timeoutCtrl.abort();
     }, options.timeoutMs);
   }
-  const combined =
-    signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+  const combined = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
 
   try {
-    const resp = await globalThis.fetch(options.url, {
+    const fetchImpl =
+      options.dispatcher !== undefined && globalThis.fetch === NATIVE_FETCH
+        ? (undiciFetch as unknown as typeof globalThis.fetch)
+        : globalThis.fetch;
+    const init: RequestInit & { dispatcher?: Dispatcher } = {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -138,7 +163,11 @@ async function fetchStreamingWithClassification(options: {
       body: JSON.stringify(options.body),
       signal: combined,
       redirect: 'error',
-    });
+    };
+    if (options.dispatcher !== undefined) {
+      init.dispatcher = options.dispatcher;
+    }
+    const resp = await fetchImpl(options.url, init);
     clearTimeout(timer);
     if (!resp.ok) {
       const text = await resp.text().catch(() => '');
@@ -247,9 +276,7 @@ export class GeminiNativeAdapter implements ProviderAdapter {
       ...(systemInstruction ? { systemInstruction } : {}),
       contents,
       ...(tools ? { tools } : {}),
-      ...(Object.keys(generationConfig).length > 0
-        ? { generationConfig }
-        : {}),
+      ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
     };
   }
 
@@ -260,10 +287,12 @@ export class GeminiNativeAdapter implements ProviderAdapter {
     const secret = resolveSecret(this.config.auth.secretRef);
     try {
       const headers = buildAuthHeaders(this.config, secret);
+      const ssrfOptions = this.ssrfOptions();
+      const dispatcher = createSsrfSafeDispatcher(ssrfOptions);
       const endpoint = this.baseModelsEndpoint();
-      validateProviderUrl(endpoint, this.ssrfOptions());
+      await ensureSafeProviderUrl(endpoint, ssrfOptions);
       const entries = await listGeminiModels(endpoint, async pageUrl => {
-        validateProviderUrl(pageUrl, this.ssrfOptions());
+        await ensureSafeProviderUrl(pageUrl, ssrfOptions);
         const response = await providerRequest({
           url: pageUrl,
           method: 'GET',
@@ -271,6 +300,7 @@ export class GeminiNativeAdapter implements ProviderAdapter {
           timeoutMs: this.config.timeoutMs ?? 30000,
           signal,
           redirect: 'error',
+          dispatcher,
         });
         return response.data;
       });
@@ -320,8 +350,9 @@ export class GeminiNativeAdapter implements ProviderAdapter {
     const startedAt = Date.now();
     try {
       const headers = buildAuthHeaders(this.config, secret);
+      const ssrfOptions = this.ssrfOptions();
       const url = this.generateEndpoint(request.model);
-      validateProviderUrl(url, this.ssrfOptions());
+      await ensureSafeProviderUrl(url, ssrfOptions);
       const body = this.buildRequestBody(request);
       const response = await providerRequest({
         url,
@@ -331,6 +362,7 @@ export class GeminiNativeAdapter implements ProviderAdapter {
         timeoutMs: request.timeoutMs ?? this.config.timeoutMs ?? 60000,
         signal: request.signal,
         redirect: 'error',
+        dispatcher: createSsrfSafeDispatcher(ssrfOptions),
       });
       const converted = convertGeminiResponse(
         (response.data ?? {}) as Record<string, unknown>,
@@ -385,11 +417,12 @@ export class GeminiNativeAdapter implements ProviderAdapter {
     const secret = resolveSecret(this.config.auth.secretRef);
     let headers: Record<string, string>;
     let streamUrl: string;
+    const ssrfOptions = this.ssrfOptions();
     try {
       headers = buildAuthHeaders(this.config, secret);
       const endpoint = this.generateEndpoint(request.model);
       streamUrl = geminiStreamingEndpoint(endpoint);
-      validateProviderUrl(streamUrl, this.ssrfOptions());
+      await ensureSafeProviderUrl(streamUrl, ssrfOptions);
     } catch (error) {
       throw classifyProviderError(error, {
         providerId: this.id,
@@ -408,6 +441,7 @@ export class GeminiNativeAdapter implements ProviderAdapter {
       providerId: this.id,
       model: request.model,
       knownSecrets: [secret],
+      dispatcher: createSsrfSafeDispatcher(ssrfOptions),
     });
 
     let latestUsage: NormalizedUsage | undefined;
@@ -559,7 +593,8 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
     const secret = resolveSecret(this.config.auth.secretRef);
     try {
       const headers = buildAuthHeaders(this.config, secret);
-      validateProviderUrl(endpoint, this.ssrfOptions());
+      const ssrfOptions = this.ssrfOptions();
+      await ensureSafeProviderUrl(endpoint, ssrfOptions);
       const response = await providerRequest({
         url: endpoint,
         method: 'GET',
@@ -567,11 +602,10 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
         timeoutMs: this.config.timeoutMs ?? 30000,
         signal,
         redirect: 'error',
+        dispatcher: createSsrfSafeDispatcher(ssrfOptions),
       });
       const dataObj = response.data as
-        | { data?: unknown[] }
-        | unknown[]
-        | undefined;
+        { data?: unknown[] } | unknown[] | undefined;
       const rawList = Array.isArray((dataObj as { data?: unknown[] })?.data)
         ? ((dataObj as { data: unknown[] }).data ?? [])
         : Array.isArray(dataObj)
@@ -621,8 +655,9 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
     const startedAt = Date.now();
     try {
       const headers = buildAuthHeaders(this.config, secret);
+      const ssrfOptions = this.ssrfOptions();
       const url = this.chatEndpoint();
-      validateProviderUrl(url, this.ssrfOptions());
+      await ensureSafeProviderUrl(url, ssrfOptions);
       const response = await providerRequest({
         url,
         method: 'POST',
@@ -631,6 +666,7 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
         timeoutMs: request.timeoutMs ?? this.config.timeoutMs ?? 60000,
         signal: request.signal,
         redirect: 'error',
+        dispatcher: createSsrfSafeDispatcher(ssrfOptions),
       });
       const data = (response.data || {}) as Record<string, unknown>;
       const choices = Array.isArray(data.choices) ? data.choices : [];
@@ -685,8 +721,7 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
             : undefined;
 
       return {
-        id:
-          typeof data.id === 'string' ? data.id : `chatcmpl-${Date.now()}`,
+        id: typeof data.id === 'string' ? data.id : `chatcmpl-${Date.now()}`,
         providerId: this.id,
         model: request.model,
         content: typeof message.content === 'string' ? message.content : '',
@@ -712,10 +747,11 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
     const secret = resolveSecret(this.config.auth.secretRef);
     let headers: Record<string, string>;
     let url: string;
+    const ssrfOptions = this.ssrfOptions();
     try {
       headers = buildAuthHeaders(this.config, secret);
       url = this.chatEndpoint();
-      validateProviderUrl(url, this.ssrfOptions());
+      await ensureSafeProviderUrl(url, ssrfOptions);
     } catch (error) {
       throw classifyProviderError(error, {
         providerId: this.id,
@@ -733,6 +769,7 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
       providerId: this.id,
       model: request.model,
       knownSecrets: [secret],
+      dispatcher: createSsrfSafeDispatcher(ssrfOptions),
     });
 
     let latestUsage: NormalizedUsage | undefined;

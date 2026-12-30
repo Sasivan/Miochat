@@ -158,6 +158,18 @@ export function isSvgArtifactMarkup(content: string): boolean {
   return /^<svg[\s>]/i.test(withoutComments);
 }
 
+function stripControlAndZeroWidthChars(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || (code >= 0x200b && code <= 0x200d) || code === 0xfeff) {
+      continue;
+    }
+    out += value[i];
+  }
+  return out;
+}
+
 export function sanitizeSvgMarkup(content: string): string {
   let sanitized = content
     .replace(/<\?xml[\s\S]*?\?>/gi, '')
@@ -175,9 +187,9 @@ export function sanitizeSvgMarkup(content: string): string {
     /\s+((?:xlink:)?href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
     (match, attr: string, dq?: string, sq?: string, bare?: string) => {
       const raw = dq ?? sq ?? bare ?? '';
-      const normalized = decodeSvgEntities(raw)
-        .replace(/[\u0000-\u0020\u200b-\u200d\ufeff]+/g, '')
-        .toLowerCase();
+      const normalized = stripControlAndZeroWidthChars(
+        decodeSvgEntities(raw)
+      ).toLowerCase();
       if (normalized.startsWith('#')) return match;
       if (
         normalized.startsWith('data:image/') &&
@@ -186,7 +198,9 @@ export function sanitizeSvgMarkup(content: string): string {
         return match;
       }
       if (
-        /^(?:javascript|vbscript|data|https?|ftp|file|blob):/i.test(normalized) ||
+        /^(?:javascript|vbscript|data|https?|ftp|file|blob):/i.test(
+          normalized
+        ) ||
         normalized.startsWith('//')
       ) {
         return ` ${attr}=""`;
@@ -199,9 +213,9 @@ export function sanitizeSvgMarkup(content: string): string {
     /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi,
     (match, dq?: string, sq?: string, bare?: string) => {
       const raw = (dq ?? sq ?? bare ?? '').trim();
-      const normalized = decodeSvgEntities(raw)
-        .replace(/[\u0000-\u0020\u200b-\u200d\ufeff]+/g, '')
-        .toLowerCase();
+      const normalized = stripControlAndZeroWidthChars(
+        decodeSvgEntities(raw)
+      ).toLowerCase();
       if (normalized.startsWith('#')) return match;
       return 'none';
     }

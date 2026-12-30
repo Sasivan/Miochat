@@ -218,6 +218,12 @@
       "tooManyAttempts": "Quá nhiều lần thử. Hãy đợi vài phút rồi thử lại.",
       "unavailable": "Hiện không thể xác nhận danh tính. Hãy thử lại sau giây lát.",
       "noMethod": "Tài khoản này không thể xác nhận danh tính tại đây. Hãy đăng xuất, đăng nhập lại rồi thử lại."
+    },
+    "errors": {
+      "rateLimited": "Quá nhiều lần thử. Vui lòng đợi vài phút rồi thử lại.",
+      "rateLimitedSeconds": "Quá nhiều lần thử. Vui lòng đợi {{seconds}} giây rồi thử lại.",
+      "rateLimitedMinutes": "Quá nhiều lần thử. Vui lòng đợi khoảng {{minutes}} phút rồi thử lại.",
+      "serviceUnavailable": "Tính năng bảo vệ xác thực tạm thời không khả dụng. Vui lòng thử lại sau giây lát."
     }
   },
   "setup": {

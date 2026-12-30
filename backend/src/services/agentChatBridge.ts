@@ -71,9 +71,12 @@ export async function executeAgentInChatSession(options: {
     options.actor.userId,
     options.sessionId
   );
-  const docContextLines = docs.slice(0, 8).map(
-    doc => `- ${doc.filename} (id: ${doc.id}, ${(doc.content ?? '').length} chars)`
-  );
+  const docContextLines = docs
+    .slice(0, 8)
+    .map(
+      doc =>
+        `- ${doc.filename} (id: ${doc.id}, ${(doc.content ?? '').length} chars)`
+    );
 
   const recentTranscript = (session.messages ?? [])
     .slice(-6)
@@ -115,9 +118,7 @@ export async function executeAgentInChatSession(options: {
   if (run.status === 'completed') {
     const toolNames = [
       ...new Set(
-        steps
-          .filter(s => s.kind === 'tool' && s.toolName)
-          .map(s => s.toolName!)
+        steps.filter(s => s.kind === 'tool' && s.toolName).map(s => s.toolName!)
       ),
     ];
     assistantMessage = await chatService.addMessage(

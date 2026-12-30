@@ -293,11 +293,8 @@ const s6aCapabilities = [
 ];
 
 const sentStreams = () =>
-  (
-    (window as unknown as Record<string, unknown>).__libreChatStreams as
-      | Array<{ model?: string; content?: string }>
-      | undefined
-  ) ?? [];
+  ((window as unknown as Record<string, unknown>).__libreChatStreams as
+    Array<{ model?: string; content?: string }> | undefined) ?? [];
 
 test('Gateway Intelligence: capability provenance, strict manual default, recommended notice, and automatic routing', async ({
   page,
@@ -354,11 +351,13 @@ test('Gateway Intelligence: capability provenance, strict manual default, recomm
   await expect(page.getByTestId('chat-routing-notice')).toHaveCount(0);
 
   // Switch to recommended -> evaluates recommendation without auto-switching
-  await page.getByTestId('chat-control-routing-mode').selectOption('recommended');
+  await page
+    .getByTestId('chat-control-routing-mode')
+    .selectOption('recommended');
   await page.getByTestId('chat-control-routing-task').selectOption('coding');
-  await expect(
-    page.getByTestId('chat-controls-routing-preview')
-  ).toContainText('gpt-4o-mini');
+  await expect(page.getByTestId('chat-controls-routing-preview')).toContainText(
+    'gpt-4o-mini'
+  );
   await page
     .getByTestId('chat-controls-routing-section')
     .locator('..')
@@ -413,12 +412,12 @@ test('Multimodal Processing: binary capabilities, async doc/media completion, ca
   await page.goto('/');
   await openSettingsTab(page, 'documents');
 
-  await expect(
-    page.getByTestId('local-processing-capabilities')
-  ).toContainText(/Ghostscript:\s*ready/i);
-  await expect(
-    page.getByTestId('local-processing-capabilities')
-  ).toContainText(/whisper\.cpp:\s*ready/i);
+  await expect(page.getByTestId('local-processing-capabilities')).toContainText(
+    /Ghostscript:\s*ready/i
+  );
+  await expect(page.getByTestId('local-processing-capabilities')).toContainText(
+    /whisper\.cpp:\s*ready/i
+  );
 
   // 1. Document async job -> OCR completion
   await page.getByTestId('process-document-input').setInputFiles({
@@ -441,7 +440,9 @@ test('Multimodal Processing: binary capabilities, async doc/media completion, ca
     'processing-job-media-result-proc-media-2'
   );
   await expect(mediaResult).toBeVisible({ timeout: 10000 });
-  await expect(mediaResult).toContainText('Sample local ASR transcript segment.');
+  await expect(mediaResult).toContainText(
+    'Sample local ASR transcript segment.'
+  );
   await expect(mediaResult).toContainText('Slide 1 Overview');
 
   // 3. Cancellation of held queued job
@@ -643,9 +644,9 @@ test('Opt-In Fusion: requires estimate, double unchecked confirmation, and rende
 
   await page.getByTestId('fusion-use-synthesis-btn').click();
   await expect(page.getByTestId('fusion-modal')).toHaveCount(0);
-  await expect(page.getByRole('textbox', { name: 'Send a message' })).toHaveValue(
-    /Synthesized result/
-  );
+  await expect(
+    page.getByRole('textbox', { name: 'Send a message' })
+  ).toHaveValue(/Synthesized result/);
 
   expect(runtimeErrors).toEqual([]);
 });

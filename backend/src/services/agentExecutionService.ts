@@ -28,7 +28,11 @@
 
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import type { ChatMessage, OllamaChatMessage, ProviderToolSpec } from '../types/index.js';
+import type {
+  ChatMessage,
+  OllamaChatMessage,
+  ProviderToolSpec,
+} from '../types/index.js';
 import type { ToolApprovalScope } from '../types/tools.js';
 import type { PluginStreamChunk } from '../utils/pluginStreamAdapter.js';
 import { ResourcePolicyError } from '../utils/resourceLimits.js';
@@ -58,11 +62,7 @@ import {
 } from './toolRegistryService.js';
 
 export type AgentRunStatus =
-  | 'running'
-  | 'awaiting_approval'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
+  'running' | 'awaiting_approval' | 'completed' | 'failed' | 'cancelled';
 
 export interface AgentPendingApproval {
   approvalId: string;
@@ -110,7 +110,12 @@ export type AgentRunEvent =
   | { type: 'step'; runId: string; step: AgentRunStep }
   | { type: 'approval_required'; runId: string; pending: AgentPendingApproval }
   | { type: 'token'; runId: string; text: string }
-  | { type: 'run_completed'; runId: string; status: AgentRunStatus; finalOutput?: string }
+  | {
+      type: 'run_completed';
+      runId: string;
+      status: AgentRunStatus;
+      finalOutput?: string;
+    }
   | { type: 'run_error'; runId: string; error: string };
 
 export interface PlannedToolRequest {
@@ -883,7 +888,9 @@ async function driveAgentLoop(options: {
       controller.signal.addEventListener('abort', onRunAbort, { once: true });
       const stepTimer = setTimeout(
         () =>
-          stepTimeoutController.abort(new Error('Agent planning step timed out')),
+          stepTimeoutController.abort(
+            new Error('Agent planning step timed out')
+          ),
         agent.stepTimeoutMs
       );
 
@@ -1165,7 +1172,10 @@ export async function approveAgentRun(options: {
   if (!row) return null;
 
   const currentRun = mapRunRow(row);
-  if (currentRun.status !== 'awaiting_approval' || !currentRun.pendingApproval) {
+  if (
+    currentRun.status !== 'awaiting_approval' ||
+    !currentRun.pendingApproval
+  ) {
     throw new ResourcePolicyError(
       'Agent run is not awaiting tool approval',
       409
@@ -1174,10 +1184,16 @@ export async function approveAgentRun(options: {
 
   const agent = await getCustomAgent(options.actor.userId, currentRun.agentId);
   if (!agent) return null;
+  if (options.approve && !agent.enabled) {
+    throw new ResourcePolicyError('Custom agent is disabled', 403);
+  }
 
   const state = readLoopState(row);
   if (!state) {
-    throw new ResourcePolicyError('Agent run state is corrupted or missing', 409);
+    throw new ResourcePolicyError(
+      'Agent run state is corrupted or missing',
+      409
+    );
   }
 
   const pending = currentRun.pendingApproval;
@@ -1192,7 +1208,10 @@ export async function approveAgentRun(options: {
     { approve: options.approve, scope }
   );
   if (!resolved) {
-    throw new ResourcePolicyError('Pending approval already resolved or expired', 409);
+    throw new ResourcePolicyError(
+      'Pending approval already resolved or expired',
+      409
+    );
   }
 
   let nextStepIndex = currentRun.stepCount;
@@ -1303,7 +1322,10 @@ export async function cancelAgentRun(
     controller.abort(new Error('Cancelled by user'));
   }
 
-  if (existing.status === 'running' || existing.status === 'awaiting_approval') {
+  if (
+    existing.status === 'running' ||
+    existing.status === 'awaiting_approval'
+  ) {
     updateRunRow(runId, userId, {
       status: 'cancelled',
       pendingApproval: null,

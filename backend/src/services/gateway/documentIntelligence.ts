@@ -162,9 +162,10 @@ function decodeXmlEntities(value: string): string {
     );
 }
 
-function parseCoreXmlMetadata(
-  xml?: string
-): { title?: string; author?: string } {
+function parseCoreXmlMetadata(xml?: string): {
+  title?: string;
+  author?: string;
+} {
   if (!xml) return {};
   const titleMatch = /<dc:title>([\s\S]*?)<\/dc:title>/i.exec(xml);
   const creatorMatch = /<dc:creator>([\s\S]*?)<\/dc:creator>/i.exec(xml);
@@ -397,11 +398,7 @@ export async function extractDocxStructured(buffer: Buffer): Promise<{
         cursor = nextTbl.tagEnd;
         continue;
       }
-      const closed = findMatchingCloseTag(
-        bodyXml,
-        'w:tbl',
-        nextTbl.innerStart
-      );
+      const closed = findMatchingCloseTag(bodyXml, 'w:tbl', nextTbl.innerStart);
       if (!closed) break;
       const rows = extractTableRows(
         bodyXml.slice(nextTbl.innerStart, closed.innerEnd)
@@ -790,10 +787,8 @@ export function parseImageDimensions(
   ) {
     const chunkType = buffer.subarray(12, 16).toString('ascii');
     if (chunkType === 'VP8X' && buffer.length >= 30) {
-      const width =
-        1 + (buffer[24] | (buffer[25] << 8) | (buffer[26] << 16));
-      const height =
-        1 + (buffer[27] | (buffer[28] << 8) | (buffer[29] << 16));
+      const width = 1 + (buffer[24] | (buffer[25] << 8) | (buffer[26] << 16));
+      const height = 1 + (buffer[27] | (buffer[28] << 8) | (buffer[29] << 16));
       return { width, height };
     }
     if (chunkType === 'VP8 ' && buffer.length >= 30) {
@@ -1354,9 +1349,7 @@ function sliceTextWindows(
 ): Array<{ text: string; startChar: number; endChar: number }> {
   if (!text) return [];
   if (text.length <= chunkSize) {
-    return [
-      { text, startChar: baseOffset, endChar: baseOffset + text.length },
-    ];
+    return [{ text, startChar: baseOffset, endChar: baseOffset + text.length }];
   }
   const windows: Array<{ text: string; startChar: number; endChar: number }> =
     [];
@@ -1474,9 +1467,7 @@ export function chunkNormalizedDocument(
     );
     const spansMultiple = overlapping.length > 1;
     if (spansMultiple) {
-      const sourceTypes = new Set(
-        overlapping.map(s => s.sourceType ?? 'text')
-      );
+      const sourceTypes = new Set(overlapping.map(s => s.sourceType ?? 'text'));
       const sourceType: SegmentSourceType | 'mixed' =
         sourceTypes.size === 1 ? [...sourceTypes][0] : 'mixed';
       chunks.push({

@@ -218,6 +218,12 @@
       "tooManyAttempts": "Too many attempts. Wait a few minutes and try again.",
       "unavailable": "Identity confirmation is unavailable right now. Try again shortly.",
       "noMethod": "This account cannot confirm its identity here. Sign out, sign in again, then retry."
+    },
+    "errors": {
+      "rateLimited": "Too many attempts. Wait a few minutes and try again.",
+      "rateLimitedSeconds": "Too many attempts. Please wait {{seconds}} seconds and try again.",
+      "rateLimitedMinutes": "Too many attempts. Please wait about {{minutes}} minutes and try again.",
+      "serviceUnavailable": "Authentication protection is temporarily unavailable. Please try again shortly."
     }
   },
   "setup": {

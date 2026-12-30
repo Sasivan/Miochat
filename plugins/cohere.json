@@ -1,0 +1,62 @@
+{
+  "id": "cohere",
+  "name": "Cohere",
+  "type": "completion",
+  "endpoint": "https://api.cohere.ai/compatibility/v1/chat/completions",
+  "auth": {
+    "header": "Authorization",
+    "prefix": "Bearer ",
+    "key_env": "COHERE_API_KEY"
+  },
+  "model_map": [
+    "command-a-03-2025",
+    "command-a-reasoning-08-2025",
+    "command-a-vision-07-2025",
+    "command-r-plus-08-2024",
+    "command-r-08-2024",
+    "command-r7b-12-2024"
+  ],
+  "variables": [
+    {
+      "name": "endpoint",
+      "type": "string",
+      "label": "API Endpoint",
+      "description": "Override the default Cohere OpenAI-compatible API endpoint URL.",
+      "default": "https://api.cohere.ai/compatibility/v1/chat/completions"
+    },
+    {
+      "name": "temperature",
+      "type": "number",
+      "label": "Temperature",
+      "description": "Controls randomness. Lower values are more focused, higher values more creative.",
+      "default": 0.3,
+      "min": 0,
+      "max": 2
+    },
+    {
+      "name": "max_tokens",
+      "type": "number",
+      "label": "Max Tokens",
+      "description": "Maximum number of tokens to generate in the response.",
+      "default": 4096,
+      "min": 1,
+      "max": 128000
+    },
+    {
+      "name": "top_p",
+      "type": "number",
+      "label": "Top P",
+      "description": "Nucleus sampling threshold.",
+      "default": 1,
+      "min": 0,
+      "max": 1
+    },
+    {
+      "name": "stream",
+      "type": "boolean",
+      "label": "Stream Response",
+      "description": "Stream the response token by token.",
+      "default": true
+    }
+  ]
+}

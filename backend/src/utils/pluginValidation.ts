@@ -18,11 +18,13 @@
 import type { Plugin, PluginApiMode } from '../types/index.js';
 import codexOAuthService from '../services/codexOAuthService.js';
 import { applyBedrockRegion, isBedrockPlugin } from './bedrockMantle.js';
+import { applyCloudflareAccountId } from './cloudflareWorkersAi.js';
+import { sanitizeCustomHeaders } from '../services/gateway/ssrfGuard.js';
 import { createLogger } from './logger.js';
 
 const logger = createLogger('utils:plugin-validation');
 
-const MODEL_PATTERN = /^[a-zA-Z0-9\-_:./~]+$/;
+const MODEL_PATTERN = /^[a-zA-Z0-9\-_:./~@]+$/;
 const PLUGIN_API_MODES = new Set<PluginApiMode>([
   'chat_completions',
   'responses',
@@ -269,13 +271,14 @@ export function resolvePluginApiConfig(
   variables: Record<string, string | number | boolean> = {}
 ): ResolvedPluginApiConfig {
   const config = resolveDeclaredPluginApiConfig(plugin, variables);
+  let endpoint = config.endpoint;
   if (plugin.id && isBedrockPlugin({ id: plugin.id })) {
-    return {
-      ...config,
-      endpoint: applyBedrockRegion(config.endpoint, variables.region),
-    };
+    endpoint = applyBedrockRegion(endpoint, variables.region);
   }
-  return config;
+  if (endpoint.includes('{ACCOUNT_ID}')) {
+    endpoint = applyCloudflareAccountId(endpoint, variables.account_id);
+  }
+  return endpoint === config.endpoint ? config : { ...config, endpoint };
 }
 
 function resolveDeclaredPluginApiConfig(
@@ -436,9 +439,11 @@ export function buildPluginAuthHeaders(
   apiKey?: string | null,
   endpoint?: string
 ): Record<string, string> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
+  const headers: Record<string, string> = {};
+  if (plugin.custom_headers) {
+    Object.assign(headers, sanitizeCustomHeaders(plugin.custom_headers));
+  }
+  headers['Content-Type'] = 'application/json';
 
   if (apiKey && plugin.auth.header) {
     headers[plugin.auth.header] = plugin.auth.prefix
@@ -500,9 +505,11 @@ export function buildPluginModelDiscoveryHeaders(
   apiKey?: string | null,
   endpoint?: string
 ): Record<string, string> {
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-  };
+  const headers: Record<string, string> = {};
+  if (plugin.custom_headers) {
+    Object.assign(headers, sanitizeCustomHeaders(plugin.custom_headers));
+  }
+  headers.Accept = 'application/json';
 
   if (apiKey && plugin.auth.header) {
     headers[plugin.auth.header] = plugin.auth.prefix

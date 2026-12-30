@@ -1,0 +1,60 @@
+{
+  "id": "novita",
+  "name": "Novita AI",
+  "type": "completion",
+  "endpoint": "https://api.novita.ai/openai/v1/chat/completions",
+  "auth": {
+    "header": "Authorization",
+    "prefix": "Bearer ",
+    "key_env": "NOVITA_API_KEY"
+  },
+  "model_map": [
+    "meta-llama/llama-3.3-70b-instruct",
+    "deepseek/deepseek-r1",
+    "deepseek/deepseek_v3",
+    "qwen/qwen-2.5-72b-instruct"
+  ],
+  "variables": [
+    {
+      "name": "endpoint",
+      "type": "string",
+      "label": "API Endpoint",
+      "description": "Override the default Novita AI OpenAI-compatible API endpoint URL.",
+      "default": "https://api.novita.ai/openai/v1/chat/completions"
+    },
+    {
+      "name": "temperature",
+      "type": "number",
+      "label": "Temperature",
+      "description": "Controls randomness.",
+      "default": 0.7,
+      "min": 0,
+      "max": 2
+    },
+    {
+      "name": "max_tokens",
+      "type": "number",
+      "label": "Max Tokens",
+      "description": "Maximum number of tokens to generate in the response.",
+      "default": 4096,
+      "min": 1,
+      "max": 65536
+    },
+    {
+      "name": "top_p",
+      "type": "number",
+      "label": "Top P",
+      "description": "Nucleus sampling threshold.",
+      "default": 1,
+      "min": 0,
+      "max": 1
+    },
+    {
+      "name": "stream",
+      "type": "boolean",
+      "label": "Stream Response",
+      "description": "Stream the response token by token.",
+      "default": true
+    }
+  ]
+}

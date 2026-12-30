@@ -154,9 +154,7 @@ function SkillModalForm({
       setFramedPreview(response.data);
     } catch (error) {
       toast.error(
-        error instanceof Error
-          ? error.message
-          : 'Failed to load framed preview'
+        error instanceof Error ? error.message : 'Failed to load framed preview'
       );
     } finally {
       setFraming(false);
@@ -425,7 +423,8 @@ function SkillModalForm({
         >
           <div className='flex flex-wrap items-center justify-between gap-2'>
             <span className='font-medium text-ink'>
-              Safely Framed Output (Untrusted Context · v{framedPreview.version})
+              Safely Framed Output (Untrusted Context · v{framedPreview.version}
+              )
             </span>
             <Button
               type='button'

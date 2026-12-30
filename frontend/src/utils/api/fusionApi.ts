@@ -28,10 +28,13 @@ import { api, createDemoResponse } from './client';
 export interface FusionEstimateRequest {
   prompt: string;
   modelKeys: string[];
-  synthesisModelKey: string;
+  synthesisModelKey?: string;
+  includeSynthesis?: boolean;
   requiredCapabilities?: CapabilityName[];
   concurrency?: number;
   timeoutMs?: number;
+  fusionDepth?: number;
+  origin?: string;
 }
 
 export interface FusionExecuteRequest {
@@ -40,6 +43,9 @@ export interface FusionExecuteRequest {
   explicitOptIn: boolean;
   confirmQuotaConsumption: boolean;
   prompt: string;
+  executionId?: string;
+  fusionDepth?: number;
+  origin?: string;
 }
 
 export const fusionApi = {
@@ -80,6 +86,13 @@ export const fusionApi = {
     request: FusionExecuteRequest
   ): Promise<ApiResponse<FusionExecutionRecord>> => {
     const response = await api.post('/fusion/execute', request);
+    return response.data;
+  },
+
+  startExecution: async (
+    request: FusionExecuteRequest
+  ): Promise<ApiResponse<FusionExecutionRecord>> => {
+    const response = await api.post('/fusion/executions/start', request);
     return response.data;
   },
 

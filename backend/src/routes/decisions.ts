@@ -221,11 +221,10 @@ router.get(
         typeof req.query.providerId === 'string' && req.query.providerId.trim()
           ? req.query.providerId.trim()
           : undefined;
-      const records =
-        await gatewayCapabilityRegistry.getModelCapabilityRecords(
-          req.user?.userId,
-          providerId
-        );
+      const records = await gatewayCapabilityRegistry.getModelCapabilityRecords(
+        req.user?.userId,
+        providerId
+      );
       res.json({
         success: true,
         data: { records, total: records.length },
@@ -260,8 +259,7 @@ router.post(
           return;
         }
       }
-      const rawMode =
-        typeof body.mode === 'string' ? body.mode : 'recommended';
+      const rawMode = typeof body.mode === 'string' ? body.mode : 'recommended';
       if (!VALID_ROUTING_MODES.has(rawMode as DecisionRoutingMode)) {
         res.status(400).json({
           success: false,
@@ -281,9 +279,9 @@ router.post(
             ? (body.taskCategory as TaskCategory)
             : undefined,
         requiredCapabilities: Array.isArray(body.requiredCapabilities)
-          ? (body.requiredCapabilities.filter(
+          ? body.requiredCapabilities.filter(
               (c): c is CapabilityName => typeof c === 'string'
-            ))
+            )
           : undefined,
         preferredProviders: Array.isArray(body.preferredProviders)
           ? body.preferredProviders.filter(
@@ -345,9 +343,9 @@ router.post(
             ? (body.taskCategory as TaskCategory)
             : undefined,
         requiredCapabilities: Array.isArray(body.requiredCapabilities)
-          ? (body.requiredCapabilities.filter(
+          ? body.requiredCapabilities.filter(
               (c): c is CapabilityName => typeof c === 'string'
-            ))
+            )
           : undefined,
         preferredProviders: Array.isArray(body.preferredProviders)
           ? body.preferredProviders.filter(

@@ -218,6 +218,12 @@
       "tooManyAttempts": "시도 횟수가 너무 많습니다. 몇 분 후 다시 시도하세요.",
       "unavailable": "지금은 본인 확인을 사용할 수 없습니다. 잠시 후 다시 시도하세요.",
       "noMethod": "이 계정은 여기에서 본인 확인을 할 수 없습니다. 로그아웃한 뒤 다시 로그인하고 다시 시도하세요."
+    },
+    "errors": {
+      "rateLimited": "시도 횟수가 너무 많습니다. 몇 분 기다린 후 다시 시도하세요.",
+      "rateLimitedSeconds": "시도 횟수가 너무 많습니다. {{seconds}}초 기다린 후 다시 시도하세요.",
+      "rateLimitedMinutes": "시도 횟수가 너무 많습니다. 약 {{minutes}}분 기다린 후 다시 시도하세요.",
+      "serviceUnavailable": "인증 보호 기능을 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도하세요."
     }
   },
   "setup": {

@@ -218,6 +218,12 @@
       "tooManyAttempts": "Trop de tentatives. Patientez quelques minutes et réessayez.",
       "unavailable": "La confirmation d'identité est indisponible pour le moment. Réessayez dans un instant.",
       "noMethod": "Ce compte ne peut pas confirmer son identité ici. Déconnectez-vous, reconnectez-vous, puis réessayez."
+    },
+    "errors": {
+      "rateLimited": "Trop de tentatives. Patientez quelques minutes et réessayez.",
+      "rateLimitedSeconds": "Trop de tentatives. Veuillez patienter {{seconds}} secondes et réessayer.",
+      "rateLimitedMinutes": "Trop de tentatives. Veuillez patienter environ {{minutes}} minutes et réessayer.",
+      "serviceUnavailable": "La protection d’authentification est temporairement indisponible. Veuillez réessayer sous peu."
     }
   },
   "setup": {

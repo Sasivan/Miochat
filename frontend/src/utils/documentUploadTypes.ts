@@ -119,19 +119,14 @@ export const MEDIA_PROCESSING_EXTENSIONS = [
 
 export const MEDIA_PROCESSING_MAX_BYTES = 100 * 1024 * 1024;
 
-export const MEDIA_PROCESSING_ACCEPT_ATTRIBUTE = MEDIA_PROCESSING_EXTENSIONS.map(
-  extension => `.${extension}`
-).join(',');
+export const MEDIA_PROCESSING_ACCEPT_ATTRIBUTE =
+  MEDIA_PROCESSING_EXTENSIONS.map(extension => `.${extension}`).join(',');
 
 export const isSupportedMediaProcessingFile = (file: File): boolean => {
   const name = file.name.toLowerCase();
   const dot = name.lastIndexOf('.');
-  if (
-    dot !== -1 &&
-    MEDIA_PROCESSING_EXTENSIONS.includes(name.slice(dot + 1))
-  ) {
+  if (dot !== -1 && MEDIA_PROCESSING_EXTENSIONS.includes(name.slice(dot + 1))) {
     return true;
   }
   return file.type.startsWith('audio/') || file.type.startsWith('video/');
 };
-

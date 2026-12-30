@@ -218,6 +218,12 @@
       "tooManyAttempts": "Zu viele Versuche. Warte ein paar Minuten und versuche es erneut.",
       "unavailable": "Die Identitätsbestätigung ist gerade nicht verfügbar. Versuche es gleich noch einmal.",
       "noMethod": "Dieses Konto kann seine Identität hier nicht bestätigen. Melde dich ab, wieder an und versuche es dann erneut."
+    },
+    "errors": {
+      "rateLimited": "Zu viele Versuche. Bitte warten Sie einige Minuten und versuchen Sie es erneut.",
+      "rateLimitedSeconds": "Zu viele Versuche. Bitte warten Sie {{seconds}} Sekunden und versuchen Sie es erneut.",
+      "rateLimitedMinutes": "Zu viele Versuche. Bitte warten Sie etwa {{minutes}} Minuten und versuchen Sie es erneut.",
+      "serviceUnavailable": "Der Authentifizierungsschutz ist vorübergehend nicht verfügbar. Bitte versuchen Sie es gleich erneut."
     }
   },
   "setup": {

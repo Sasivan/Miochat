@@ -20,10 +20,7 @@ import {
   type ModelCapabilityRegistry,
   type ModelRegistryEntry,
 } from './capabilityRegistry.js';
-import {
-  GatewayProviderError,
-  type CapabilityName,
-} from './contract.js';
+import { GatewayProviderError, type CapabilityName } from './contract.js';
 
 export type RoutingMode = 'manual' | 'recommended' | 'automatic';
 
@@ -151,9 +148,12 @@ export class ExplainableRouter {
         ? (verifiedCount / requiredCapabilities.length) * 0.1
         : 0;
     const score = Number(
-      (0.65 * reliability + 0.15 * speedScore + prefBoost + evidenceBoost).toFixed(
-        6
-      )
+      (
+        0.65 * reliability +
+        0.15 * speedScore +
+        prefBoost +
+        evidenceBoost
+      ).toFixed(6)
     );
     const reasons = [
       `reliability=${reliability.toFixed(3)}`,
@@ -177,9 +177,7 @@ export class ExplainableRouter {
 
     if (request.mode === 'manual') {
       const selectedKey = request.selectedModelKey?.trim();
-      const selected = selectedKey
-        ? (registry.get(selectedKey) ?? null)
-        : null;
+      const selected = selectedKey ? (registry.get(selectedKey) ?? null) : null;
       if (!selected) {
         const missingWarning = selectedKey
           ? `Requested manual model "${selectedKey}" was not found in the capability registry.`

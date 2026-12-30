@@ -17,9 +17,11 @@
 
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { resolveExecutablePath } from '../../utils/executableLookup.js';
 
 export class ProcessingJobError extends Error {
   readonly code: string;
@@ -88,9 +90,7 @@ export function execBinary(
             (err as NodeJS.ErrnoException).code === 'ABORT_ERR' ||
             err.name === 'AbortError';
           if (aborted) {
-            reject(
-              new ProcessingJobError('JOB_CANCELLED', 499, 'Cancelled')
-            );
+            reject(new ProcessingJobError('JOB_CANCELLED', 499, 'Cancelled'));
             return;
           }
           reject(
@@ -113,15 +113,7 @@ export function execBinary(
 }
 
 export async function hasBinary(name: string): Promise<boolean> {
-  try {
-    await execBinary('which', [name], {
-      timeoutMs: 3000,
-      maxBuffer: 64 * 1024,
-    });
-    return true;
-  } catch {
-    return false;
-  }
+  return (await resolveExecutablePath(name)) !== null;
 }
 
 function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
@@ -144,11 +136,7 @@ function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 export type ProcessingJobStatus =
-  | 'queued'
-  | 'running'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
+  'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 
 export interface ProcessingJobRecord<T = unknown> {
   id: string;
@@ -186,9 +174,7 @@ export function buildIdempotencyKey(
 ): string {
   const bytesHash = createHash('sha256').update(buffer).digest('hex');
   const optsHash = createHash('sha256')
-    .update(
-      JSON.stringify(optionsPayload, Object.keys(optionsPayload).sort())
-    )
+    .update(JSON.stringify(optionsPayload, Object.keys(optionsPayload).sort()))
     .digest('hex')
     .slice(0, 16);
   return `${bytesHash}:${optsHash}`;
@@ -203,12 +189,93 @@ export class ProcessingJobRegistry {
     Promise<ProcessingJobRecord<unknown>>
   >();
   private readonly maxJobs: number;
+  private readonly explicitStoragePath?: string | null;
+  private loadedFromPath: string | null = null;
 
-  constructor(maxJobs = 500) {
+  constructor(maxJobs = 500, storagePath?: string | null) {
     this.maxJobs = maxJobs;
+    this.explicitStoragePath = storagePath;
+  }
+
+  private resolveStoragePath(): string | null {
+    if (this.explicitStoragePath === null) return null;
+    if (this.explicitStoragePath) return this.explicitStoragePath;
+    const dataDir =
+      process.env.DATA_DIR?.trim() || path.join(process.cwd(), 'data');
+    return path.join(dataDir, 'processing-jobs.json');
+  }
+
+  private ensureLoaded(): void {
+    const targetPath = this.resolveStoragePath();
+    if (!targetPath || this.loadedFromPath === targetPath) return;
+
+    this.jobs.clear();
+    this.idempotencyIndex.clear();
+    this.loadedFromPath = targetPath;
+
+    try {
+      if (!fsSync.existsSync(targetPath)) return;
+      const raw = fsSync.readFileSync(targetPath, 'utf8');
+      if (!raw.trim()) return;
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return;
+
+      const now = Date.now();
+      let recoveredInterrupted = false;
+      for (const entry of parsed) {
+        if (!entry || typeof entry !== 'object') continue;
+        const rec = { ...(entry as ProcessingJobRecord<unknown>) };
+        if (typeof rec.id !== 'string' || typeof rec.userId !== 'string') {
+          continue;
+        }
+        if (rec.status === 'queued' || rec.status === 'running') {
+          rec.status = 'failed';
+          rec.updatedAt = now;
+          rec.finishedAt = now;
+          rec.error = {
+            code: 'SERVER_RESTARTED',
+            httpStatus: 503,
+            message: 'Processing job interrupted by server restart',
+          };
+          recoveredInterrupted = true;
+        }
+        this.jobs.set(rec.id, rec);
+        if (
+          rec.idempotencyKey &&
+          rec.status !== 'cancelled' &&
+          rec.status !== 'failed'
+        ) {
+          this.idempotencyIndex.set(
+            `${rec.userId}::${rec.idempotencyKey}`,
+            rec.id
+          );
+        }
+      }
+      if (recoveredInterrupted) {
+        this.persist();
+      }
+    } catch {
+      // Ignore corrupt/unreadable snapshot and continue cleanly.
+    }
+  }
+
+  private persist(): void {
+    const targetPath = this.resolveStoragePath();
+    if (!targetPath) return;
+    try {
+      const dir = path.dirname(targetPath);
+      fsSync.mkdirSync(dir, { recursive: true });
+      const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+      const snapshot = [...this.jobs.values()];
+      fsSync.writeFileSync(tmpPath, JSON.stringify(snapshot), 'utf8');
+      fsSync.renameSync(tmpPath, targetPath);
+    } catch {
+      // Best-effort durable sync; do not crash caller request flow.
+    }
   }
 
   private evictOldestIfNeeded(): void {
+    let evicted = false;
     while (this.jobs.size >= this.maxJobs) {
       const oldestKey = this.jobs.keys().next().value;
       if (!oldestKey) break;
@@ -219,6 +286,10 @@ export class ProcessingJobRegistry {
       this.jobs.delete(oldestKey);
       this.controllers.delete(oldestKey);
       this.completions.delete(oldestKey);
+      evicted = true;
+    }
+    if (evicted) {
+      this.persist();
     }
   }
 
@@ -227,6 +298,7 @@ export class ProcessingJobRegistry {
     promise: Promise<ProcessingJobRecord<T>>;
     cacheHit: boolean;
   } {
+    this.ensureLoaded();
     const scopedIdem = options.idempotencyKey
       ? `${options.userId}::${options.idempotencyKey}`
       : undefined;
@@ -234,8 +306,7 @@ export class ProcessingJobRegistry {
       const existingId = this.idempotencyIndex.get(scopedIdem);
       if (existingId) {
         const existingJob = this.jobs.get(existingId) as
-          | ProcessingJobRecord<T>
-          | undefined;
+          ProcessingJobRecord<T> | undefined;
         if (
           existingJob &&
           existingJob.status !== 'cancelled' &&
@@ -279,10 +350,12 @@ export class ProcessingJobRegistry {
     if (scopedIdem) {
       this.idempotencyIndex.set(scopedIdem, id);
     }
+    this.persist();
 
     const promise = (async (): Promise<ProcessingJobRecord<T>> => {
       record.status = 'running';
       record.updatedAt = Date.now();
+      this.persist();
 
       for (let attempt = 1; attempt <= maxRetries + 1; attempt += 1) {
         if (ctrl.signal.aborted) {
@@ -290,11 +363,13 @@ export class ProcessingJobRegistry {
           record.updatedAt = Date.now();
           record.finishedAt = Date.now();
           if (scopedIdem) this.idempotencyIndex.delete(scopedIdem);
+          this.persist();
           return record;
         }
 
         record.attempts = attempt;
         record.updatedAt = Date.now();
+        this.persist();
 
         try {
           const result = await options.run({ signal: ctrl.signal, attempt });
@@ -303,6 +378,7 @@ export class ProcessingJobRegistry {
             record.updatedAt = Date.now();
             record.finishedAt = Date.now();
             if (scopedIdem) this.idempotencyIndex.delete(scopedIdem);
+            this.persist();
             return record;
           }
           record.status = 'completed';
@@ -310,6 +386,7 @@ export class ProcessingJobRegistry {
           record.result = result;
           record.updatedAt = Date.now();
           record.finishedAt = Date.now();
+          this.persist();
           return record;
         } catch (err) {
           if (
@@ -320,6 +397,7 @@ export class ProcessingJobRegistry {
             record.updatedAt = Date.now();
             record.finishedAt = Date.now();
             if (scopedIdem) this.idempotencyIndex.delete(scopedIdem);
+            this.persist();
             return record;
           }
 
@@ -335,6 +413,7 @@ export class ProcessingJobRegistry {
               record.updatedAt = Date.now();
               record.finishedAt = Date.now();
               if (scopedIdem) this.idempotencyIndex.delete(scopedIdem);
+              this.persist();
               return record;
             }
           }
@@ -352,6 +431,7 @@ export class ProcessingJobRegistry {
             message: err instanceof Error ? err.message : String(err),
           };
           if (scopedIdem) this.idempotencyIndex.delete(scopedIdem);
+          this.persist();
           return record;
         }
       }
@@ -359,10 +439,7 @@ export class ProcessingJobRegistry {
       return record;
     })();
 
-    this.completions.set(
-      id,
-      promise as Promise<ProcessingJobRecord<unknown>>
-    );
+    this.completions.set(id, promise as Promise<ProcessingJobRecord<unknown>>);
     return { job: record, promise, cacheHit: false };
   }
 
@@ -370,12 +447,14 @@ export class ProcessingJobRegistry {
     jobId: string,
     userId: string
   ): ProcessingJobRecord<T> | null {
+    this.ensureLoaded();
     const job = this.jobs.get(jobId);
     if (!job || job.userId !== userId) return null;
     return job as ProcessingJobRecord<T>;
   }
 
   cancelJob(jobId: string, userId: string): ProcessingJobRecord | null {
+    this.ensureLoaded();
     const job = this.jobs.get(jobId);
     if (!job || job.userId !== userId) return null;
     const ctrl = this.controllers.get(jobId);
@@ -386,6 +465,7 @@ export class ProcessingJobRegistry {
       job.status = 'cancelled';
       job.updatedAt = Date.now();
       job.finishedAt = Date.now();
+      this.persist();
     }
     if (job.idempotencyKey) {
       this.idempotencyIndex.delete(`${job.userId}::${job.idempotencyKey}`);

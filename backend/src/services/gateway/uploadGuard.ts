@@ -239,10 +239,7 @@ export function validateUploadedFile(input: {
     .split(';')[0]
     .trim();
 
-  if (
-    EXECUTABLE_EXTENSIONS.has(ext) ||
-    isExecutableMagicBytes(input.buffer)
-  ) {
+  if (EXECUTABLE_EXTENSIONS.has(ext) || isExecutableMagicBytes(input.buffer)) {
     throw new UploadValidationError(
       'UNSUPPORTED_FILE_TYPE',
       415,
@@ -282,7 +279,11 @@ export function validateUploadedFile(input: {
       );
     }
     detectedMimeType = 'application/pdf';
-  } else if (fileType === 'docx' || fileType === 'pptx' || fileType === 'xlsx') {
+  } else if (
+    fileType === 'docx' ||
+    fileType === 'pptx' ||
+    fileType === 'xlsx'
+  ) {
     if (!isZipSignature(input.buffer)) {
       throw new UploadValidationError(
         'MIME_SIGNATURE_MISMATCH',

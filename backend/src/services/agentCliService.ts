@@ -35,6 +35,7 @@ import {
   ChatGenerationCancelledError,
   throwIfChatGenerationCancelled,
 } from '../utils/chatCancellation.js';
+import { resolveExecutablePathSync } from '../utils/executableLookup.js';
 
 const logger = createLogger('agent-cli');
 
@@ -293,18 +294,7 @@ const MAX_CONTEXT_MESSAGES = 30;
 const agentsEnabled = (): Promise<boolean> => getAgentCliModelsEnabled();
 
 export function resolveBinary(command: string): string | null {
-  const pathValue = process.env.PATH || '';
-  for (const dir of pathValue.split(path.delimiter)) {
-    if (!dir) continue;
-    const candidate = path.join(dir, command);
-    try {
-      fs.accessSync(candidate, fs.constants.X_OK);
-      return candidate;
-    } catch {
-      // keep scanning
-    }
-  }
-  return null;
+  return resolveExecutablePathSync(command);
 }
 
 const MODEL_DISCOVERY_TIMEOUT_MS = 10_000;

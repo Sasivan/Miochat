@@ -218,6 +218,12 @@
       "tooManyAttempts": "Troppi tentativi. Attendi qualche minuto e riprova.",
       "unavailable": "La conferma dell'identità non è disponibile al momento. Riprova tra poco.",
       "noMethod": "Questo account non può confermare la propria identità qui. Disconnettiti, accedi di nuovo e riprova."
+    },
+    "errors": {
+      "rateLimited": "Troppi tentativi. Attendi qualche minuto e riprova.",
+      "rateLimitedSeconds": "Troppi tentativi. Attendi {{seconds}} secondi e riprova.",
+      "rateLimitedMinutes": "Troppi tentativi. Attendi circa {{minutes}} minuti e riprova.",
+      "serviceUnavailable": "La protezione dell’autenticazione è temporaneamente non disponibile. Riprova tra poco."
     }
   },
   "setup": {

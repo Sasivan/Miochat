@@ -64,11 +64,13 @@ const INJECTION_SIGNAL_PATTERNS: ReadonlyArray<{
 }> = [
   {
     label: 'role-tag-breakout',
-    pattern: /<\/?(?:system|assistant|user|developer|tool_call|instructions?)\b/i,
+    pattern:
+      /<\/?(?:system|assistant|user|developer|tool_call|instructions?)\b/i,
   },
   {
     label: 'override-directive',
-    pattern: /\b(?:ignore|disregard|override)\s+(?:all\s+)?(?:previous|prior|system)\s+instructions\b/i,
+    pattern:
+      /\b(?:ignore|disregard|override)\s+(?:all\s+)?(?:previous|prior|system)\s+instructions\b/i,
   },
   {
     label: 'delimiter-escape',
@@ -262,7 +264,9 @@ export async function setAgentBoundSkills(
   const agent = await getCustomAgent(actor.userId, agentId);
   if (!agent) return null;
 
-  const uniqueIds = [...new Set(skillIds.filter(id => typeof id === 'string' && id.trim()))];
+  const uniqueIds = [
+    ...new Set(skillIds.filter(id => typeof id === 'string' && id.trim())),
+  ];
   for (const skillId of uniqueIds) {
     const skill = await getSkill(skillId, actor);
     if (!skill) {

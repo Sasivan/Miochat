@@ -168,7 +168,9 @@ router.get('/agent/:agentId', async (req: AuthenticatedRequest, res) => {
       req.params.agentId as string
     );
     if (!skills) {
-      res.status(404).json({ success: false, error: 'Agent not found' } as ApiResponse);
+      res
+        .status(404)
+        .json({ success: false, error: 'Agent not found' } as ApiResponse);
       return;
     }
     res.json({ success: true, data: skills } as ApiResponse);
@@ -192,7 +194,9 @@ router.put('/agent/:agentId', async (req: AuthenticatedRequest, res) => {
       skillIds
     );
     if (!skills) {
-      res.status(404).json({ success: false, error: 'Agent not found' } as ApiResponse);
+      res
+        .status(404)
+        .json({ success: false, error: 'Agent not found' } as ApiResponse);
       return;
     }
     res.json({ success: true, data: skills } as ApiResponse);

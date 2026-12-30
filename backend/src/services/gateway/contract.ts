@@ -23,9 +23,7 @@ import {
 import { SsrfValidationError } from './ssrfGuard.js';
 
 export type ProviderProtocol =
-  | 'gemini-native'
-  | 'nvidia-nim'
-  | 'openai-compatible';
+  'gemini-native' | 'nvidia-nim' | 'openai-compatible';
 
 export interface ProviderAuthConfig {
   mode: 'none' | 'bearer' | 'header';
@@ -68,10 +66,7 @@ export type CapabilityName =
   | 'coding';
 
 export type CapabilityEvidence =
-  | 'unknown'
-  | 'provider_declared'
-  | 'unsupported'
-  | 'verified';
+  'unknown' | 'provider_declared' | 'unsupported' | 'verified';
 
 export interface CapabilityFlag {
   supported: boolean | null;
@@ -117,11 +112,7 @@ export interface NormalizedUsage {
 }
 
 export type NormalizedFinishReason =
-  | 'stop'
-  | 'length'
-  | 'tool_calls'
-  | 'content_filter'
-  | 'unknown';
+  'stop' | 'length' | 'tool_calls' | 'content_filter' | 'unknown';
 
 export interface NormalizedChatRequest {
   providerId: string;

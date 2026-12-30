@@ -2,6 +2,10 @@
   "id": "github",
   "name": "GitHub Models",
   "type": "completion",
+  "availability_status": "deprecated",
+  "free_tier_status": "unknown",
+  "data_verified_at": "2026-12-30",
+  "deprecated": "GitHub Models was retired upstream on July 30, 2026. Migrate to OpenRouter, Groq, or Hugging Face.",
   "endpoint": "https://models.github.ai/inference/chat/completions",
   "auth": {
     "header": "Authorization",

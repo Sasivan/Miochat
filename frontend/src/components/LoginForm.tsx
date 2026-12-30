@@ -46,6 +46,7 @@ import {
   resolvePostLoginPath,
 } from '@/utils/postLoginPath';
 import { TurnstileWidget } from '@/components/TurnstileWidget';
+import { resolveAuthError } from '@/utils/authError';
 
 const logger = createLogger('components:login-form');
 
@@ -219,20 +220,30 @@ export const LoginForm: React.FC<LoginFormProps> = ({
       }
     } catch (error: unknown) {
       logger.error('Login error:', error);
-      const apiError = error as {
-        response?: { data?: { code?: string; message?: string } };
-      };
-      if (apiError.response?.data?.code === 'ACCOUNT_PENDING') {
+      const resolved = resolveAuthError(
+        error,
+        t,
+        t('auth.login.checkCredentials')
+      );
+      if (resolved.code === 'ACCOUNT_PENDING') {
         setApprovalPending(true);
-        toast.error(
-          apiError.response.data.message ||
-            t(
-              'auth.login.approvalPending',
-              'Your account is waiting for administrator approval.'
-            )
+        const pendingError = resolveAuthError(
+          error,
+          t,
+          t(
+            'auth.login.approvalPending',
+            'Your account is waiting for administrator approval.'
+          ),
+          { preferServerMessage: true }
         );
+        toast.error(pendingError.message);
       } else {
-        showError(t('auth.login.checkCredentials'), 'credentials');
+        showError(
+          resolved.message,
+          resolved.isRateLimited || resolved.isUnavailable
+            ? null
+            : 'credentials'
+        );
       }
     } finally {
       setTurnstileToken('');
@@ -276,15 +287,23 @@ export const LoginForm: React.FC<LoginFormProps> = ({
         showError(response.message || t('auth.mfa.invalidCode'), 'mfaCode');
       }
     } catch (error: unknown) {
-      const apiError = error as { response?: { data?: { message?: string } } };
-      const message = apiError.response?.data?.message;
-      if (message && /challenge/i.test(message)) {
+      const resolved = resolveAuthError(error, t, t('auth.mfa.invalidCode'), {
+        preferServerMessage: true,
+      });
+      if (
+        !resolved.isRateLimited &&
+        !resolved.isUnavailable &&
+        /challenge/i.test(resolved.message)
+      ) {
         // The 5-minute challenge expired: back to the password step.
         showError(t('auth.mfa.challengeExpired'));
         setMfaChallenge(null);
         setEnrollment(null);
       } else {
-        showError(message || t('auth.mfa.invalidCode'), 'mfaCode');
+        showError(
+          resolved.message,
+          resolved.isRateLimited || resolved.isUnavailable ? null : 'mfaCode'
+        );
       }
     } finally {
       setMfaCode('');
@@ -320,11 +339,14 @@ export const LoginForm: React.FC<LoginFormProps> = ({
       ) {
         return; // The user dismissed the browser prompt.
       }
-      const apiError = error as { response?: { data?: { message?: string } } };
       logger.error('Passkey login error:', error);
-      showError(
-        apiError.response?.data?.message || t('auth.passkeys.signInFailed')
+      const resolved = resolveAuthError(
+        error,
+        t,
+        t('auth.passkeys.signInFailed'),
+        { preferServerMessage: true }
       );
+      showError(resolved.message);
     } finally {
       setIsLoading(false);
     }

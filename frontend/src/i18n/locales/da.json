@@ -218,6 +218,12 @@
       "tooManyAttempts": "For mange forsøg. Vent et par minutter, og prøv igen.",
       "unavailable": "Identitetsbekræftelse er ikke tilgængelig lige nu. Prøv igen om lidt.",
       "noMethod": "Denne konto kan ikke bekræfte sin identitet her. Log ud, log ind igen, og prøv så igen."
+    },
+    "errors": {
+      "rateLimited": "For mange forsøg. Vent et par minutter, og prøv igen.",
+      "rateLimitedSeconds": "For mange forsøg. Vent venligst {{seconds}} sekunder, og prøv igen.",
+      "rateLimitedMinutes": "For mange forsøg. Vent venligst omkring {{minutes}} minutter, og prøv igen.",
+      "serviceUnavailable": "Godkendelsesbeskyttelsen er midlertidigt utilgængelig. Prøv igen om lidt."
     }
   },
   "setup": {

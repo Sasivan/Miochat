@@ -17,6 +17,9 @@
 
 import { Readable } from 'node:stream';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
+import { fetch as undiciFetch, type Dispatcher } from 'undici';
+
+const NATIVE_GLOBAL_FETCH = globalThis.fetch;
 
 /**
  * Outbound HTTP for provider and upstream calls, on Node's built-in fetch.
@@ -55,6 +58,8 @@ export interface ProviderRequestOptions {
   responseType?: ProviderResponseType;
   /** Default 'error': a 3xx is a failure. 'follow' lets fetch follow it. */
   redirect?: 'error' | 'follow' | 'manual';
+  /** Optional custom undici dispatcher for socket-level SSRF/DNS pinning. */
+  dispatcher?: Dispatcher;
 }
 
 export interface ProviderResponse<T = unknown> {
@@ -340,13 +345,22 @@ export async function providerRequest<T = unknown>(
 
   let response: Response;
   try {
-    response = await globalThis.fetch(url, {
+    const fetchImpl =
+      options.dispatcher !== undefined &&
+      globalThis.fetch === NATIVE_GLOBAL_FETCH
+        ? (undiciFetch as unknown as typeof globalThis.fetch)
+        : globalThis.fetch;
+    const init: RequestInit & { dispatcher?: Dispatcher } = {
       method,
       headers,
       body,
       signal: combined,
       redirect,
-    });
+    };
+    if (options.dispatcher !== undefined) {
+      init.dispatcher = options.dispatcher;
+    }
+    response = await fetchImpl(url, init);
   } catch (error) {
     disarmTimer();
     throw translate(error);

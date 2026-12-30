@@ -1334,8 +1334,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       variant='ghost'
                       size='sm'
                       data-testid='open-fusion-button'
-                      title={t('chat.fusion.title', 'Multi-Model Fusion (opt-in)')}
-                      aria-label={t('chat.fusion.title', 'Multi-Model Fusion (opt-in)')}
+                      title={t(
+                        'chat.fusion.title',
+                        'Multi-Model Fusion (opt-in)'
+                      )}
+                      aria-label={t(
+                        'chat.fusion.title',
+                        'Multi-Model Fusion (opt-in)'
+                      )}
                       onClick={() => setFusionOpen(true)}
                       className='h-8 w-8 shrink-0 rounded-full p-0 text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-dark-600 dark:hover:bg-dark-200 dark:hover:text-gray-100'
                     >

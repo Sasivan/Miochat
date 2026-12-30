@@ -218,6 +218,12 @@
       "tooManyAttempts": "Çok fazla deneme yapıldı. Birkaç dakika bekleyip tekrar dene.",
       "unavailable": "Kimlik onayı şu anda kullanılamıyor. Biraz sonra tekrar dene.",
       "noMethod": "Bu hesap kimliğini burada onaylayamıyor. Oturumu kapat, yeniden giriş yap ve tekrar dene."
+    },
+    "errors": {
+      "rateLimited": "Çok fazla deneme yapıldı. Birkaç dakika bekleyip tekrar deneyin.",
+      "rateLimitedSeconds": "Çok fazla deneme yapıldı. Lütfen {{seconds}} saniye bekleyip tekrar deneyin.",
+      "rateLimitedMinutes": "Çok fazla deneme yapıldı. Lütfen yaklaşık {{minutes}} dakika bekleyip tekrar deneyin.",
+      "serviceUnavailable": "Kimlik doğrulama koruması geçici olarak kullanılamıyor. Lütfen kısa bir süre sonra tekrar deneyin."
     }
   },
   "setup": {

@@ -162,6 +162,9 @@ export { fusionApi } from './api/fusionApi';
 export { evaluationsApi } from './api/evaluationsApi';
 export { pluginApi } from './api/pluginApi';
 export type {
+  CreateCustomProviderPayload,
+  CustomProviderPreset,
+  PluginConnectionTestResult,
   PluginUsageAnalytics,
   PluginVariableValue,
 } from './api/pluginApi';

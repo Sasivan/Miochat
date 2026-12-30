@@ -50,7 +50,9 @@ test('zero Monaco chunks or workers load on /login', async ({ page }) => {
   });
   const { monacoRequests } = trackMonacoRequests(page);
   await page.goto('/login');
-  await expect(page.getByRole('button', { name: /sign in|login/i })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: /sign in|login/i })
+  ).toBeVisible();
   expect(monacoRequests).toEqual([]);
 });
 
@@ -65,7 +67,9 @@ test('zero Monaco chunks or workers load on initial chat before opening Canvas',
   expect(monacoRequests).toEqual([]);
 });
 
-test('chat composer and file attachment input work cleanly', async ({ page }) => {
+test('chat composer and file attachment input work cleanly', async ({
+  page,
+}) => {
   await mockLibreWebUiApi(page);
   await page.goto('/');
   await page.getByRole('button', { name: /New Chat/i }).click();
@@ -135,7 +139,8 @@ test('Monaco mounts cleanly for JS, TS, JSON, HTML, and SVG with zero DI or work
                 id: 'art-svg',
                 type: 'svg',
                 title: 'icon.svg',
-                content: '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>',
+                content:
+                  '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>',
                 createdAt: now,
                 updatedAt: now,
               },
@@ -176,9 +181,9 @@ test('Monaco mounts cleanly for JS, TS, JSON, HTML, and SVG with zero DI or work
   await panel.getByRole('button', { name: /code/i }).click();
   await expect(panel.locator('.monaco-editor')).toBeVisible();
 
-  expect(
-    runtimeErrors.filter(e => /UNKNOWN service|worker/i.test(e))
-  ).toEqual([]);
+  expect(runtimeErrors.filter(e => /UNKNOWN service|worker/i.test(e))).toEqual(
+    []
+  );
 });
 
 test('Monaco editing lifecycle: unsaved badge, JSON warning, Revert, Apply, Reset, and resize drag', async ({

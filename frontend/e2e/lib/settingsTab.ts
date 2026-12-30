@@ -18,7 +18,10 @@
 import { type Page } from '@playwright/test';
 
 export async function openSettingsTab(page: Page, tabName: string) {
-  await page.getByRole('button', { name: /settings|system|profile/i }).first().click();
+  await page
+    .getByRole('button', { name: /settings|system|profile/i })
+    .first()
+    .click();
   const tabButton = page.getByRole('tab', { name: new RegExp(tabName, 'i') });
   if (await tabButton.isVisible()) {
     await tabButton.click();

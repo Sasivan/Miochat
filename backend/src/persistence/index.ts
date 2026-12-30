@@ -28,6 +28,11 @@ import {
 } from '../db.js';
 import type { PostgresDatabase } from './postgresDatabase.js';
 import { createSQLitePersistence } from './sqlitePersistence.js';
+import {
+  ensureSQLiteStage5Database,
+  type Stage5DatabaseHandle,
+  type Stage5StatementHandle,
+} from './sqliteExtensionRepositories.js';
 import type {
   IdentityEmailCodec,
   Persistence,
@@ -166,6 +171,21 @@ export const getSQLiteAdapterDatabase = (): Database.Database => {
   }
   return current.sqliteDatabase;
 };
+
+/**
+ * Expose the Stage 5 extension handle strictly through the audited persistence
+ * boundary so domain services never import db.ts or better-sqlite3 directly.
+ */
+export const getStage5SQLiteDatabase = (): Stage5DatabaseHandle => {
+  const selected = process.env.DATABASE_BACKEND?.trim().toLowerCase();
+  if (current?.dialect === 'postgres' || selected === 'postgres') {
+    throw new Error('Stage 5 persistence is not configured for PostgreSQL.');
+  }
+  const database = current?.sqliteDatabase ?? getDatabase();
+  return ensureSQLiteStage5Database(database);
+};
+
+export type { Stage5DatabaseHandle, Stage5StatementHandle };
 
 /**
  * Assert that a SQLite domain repository is currently inside the selected

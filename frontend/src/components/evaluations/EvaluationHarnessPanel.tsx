@@ -155,7 +155,10 @@ export function EvaluationHarnessPanel({
         throw new Error(res.message || res.error || 'Run failed');
       }
       const created = res.data;
-      setRuns(prev => [created, ...prev.filter(r => r.runId !== created.runId)]);
+      setRuns(prev => [
+        created,
+        ...prev.filter(r => r.runId !== created.runId),
+      ]);
       setCandidateRunId(created.runId);
       setBaselineRunId(prev => prev || created.runId);
       toast.success(
@@ -430,7 +433,8 @@ export function EvaluationHarnessPanel({
             type='button'
             data-testid='harness-run-btn'
             disabled={
-              running || (!includeQuality && !includeRouting && !includeFallback)
+              running ||
+              (!includeQuality && !includeRouting && !includeFallback)
             }
             onClick={() => void handleRunSimulated()}
           >
@@ -439,10 +443,7 @@ export function EvaluationHarnessPanel({
             ) : (
               <Play className='me-1.5 h-4 w-4' />
             )}
-            {t(
-              'evaluations.harness.runButton',
-              'Run Simulated Evaluation'
-            )}
+            {t('evaluations.harness.runButton', 'Run Simulated Evaluation')}
           </Button>
         </div>
       </div>
@@ -510,7 +511,10 @@ export function EvaluationHarnessPanel({
               </thead>
               <tbody className='divide-y divide-gray-100 dark:divide-dark-300'>
                 {runs.map(run => (
-                  <tr key={run.runId} data-testid={`harness-run-row-${run.runId}`}>
+                  <tr
+                    key={run.runId}
+                    data-testid={`harness-run-row-${run.runId}`}
+                  >
                     <td className='py-2 pe-3'>
                       <div className='font-medium text-gray-900 dark:text-gray-100'>
                         {run.modelId || run.providerId || run.runId.slice(0, 8)}
@@ -566,12 +570,11 @@ export function EvaluationHarnessPanel({
             data-testid='harness-baselines-list'
             className='border-t border-gray-100 pt-2.5 text-xs text-gray-600 dark:border-dark-300 dark:text-dark-600 tabular-nums'
           >
-            {t('evaluations.harness.pinnedBaselinesLabel', 'Pinned baselines')}
-            :{' '}
+            {t('evaluations.harness.pinnedBaselinesLabel', 'Pinned baselines')}:{' '}
             {baselines
               .map(
                 b =>
-                  `${b.baselineKey} → ${b.runId.slice(0, 8)} (${b.testSetVersion})`
+                  `${b.baselineKey} → ${b.runId.slice(0, 8)}${b.testSetVersion ? ` (${b.testSetVersion})` : ''}`
               )
               .join(' · ')}
           </div>

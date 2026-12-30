@@ -218,6 +218,12 @@
       "tooManyAttempts": "Terlalu banyak percobaan. Tunggu beberapa menit lalu coba lagi.",
       "unavailable": "Konfirmasi identitas sedang tidak tersedia. Coba lagi sebentar lagi.",
       "noMethod": "Akun ini tidak dapat mengonfirmasi identitasnya di sini. Keluar, masuk lagi, lalu coba kembali."
+    },
+    "errors": {
+      "rateLimited": "Terlalu banyak percobaan. Tunggu beberapa menit dan coba lagi.",
+      "rateLimitedSeconds": "Terlalu banyak percobaan. Harap tunggu {{seconds}} detik dan coba lagi.",
+      "rateLimitedMinutes": "Terlalu banyak percobaan. Harap tunggu sekitar {{minutes}} menit dan coba lagi.",
+      "serviceUnavailable": "Perlindungan autentikasi sementara tidak tersedia. Silakan coba lagi sebentar."
     }
   },
   "setup": {

@@ -116,9 +116,7 @@ const findWidgetProto = FindWidget.prototype as unknown as Record<
   unknown
 >;
 if (!findWidgetProto[FIND_WIDGET_PATCH_KEY]) {
-  const origReveal = findWidgetProto._reveal as (
-    ...args: unknown[]
-  ) => unknown;
+  const origReveal = findWidgetProto._reveal as (...args: unknown[]) => unknown;
   const origHide = findWidgetProto._hide as (...args: unknown[]) => unknown;
   findWidgetProto._reveal = function (
     this: FindWidgetWithDom,
@@ -401,7 +399,9 @@ export const ArtifactMonacoEditor: React.FC<ArtifactMonacoEditorProps> = ({
   useEffect(() => {
     const instance = editorRef.current;
     if (instance) {
-      instance.updateOptions(getEditorOptions(profileMode, readOnly, ariaLabel));
+      instance.updateOptions(
+        getEditorOptions(profileMode, readOnly, ariaLabel)
+      );
     }
   }, [profileMode, readOnly, ariaLabel]);
 

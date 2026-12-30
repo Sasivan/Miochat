@@ -28,6 +28,7 @@ import { cn } from '@/utils';
 import { createLogger } from '@/utils/logger';
 import { getPasswordPolicyErrorKey } from '@/utils/passwordPolicy';
 import { PasswordStrengthMeter } from '@/components/PasswordStrengthMeter';
+import { resolveAuthError } from '@/utils/authError';
 
 const logger = createLogger('components:signup-form');
 
@@ -138,9 +139,12 @@ export const SignupForm: React.FC<SignupFormProps> = ({
       } else {
         showError(response.message || t('auth.signup.signupFailed'));
       }
-    } catch (error) {
+    } catch (error: unknown) {
       logger.error('Signup error:', error);
-      showError(t('auth.signup.tryAgain'));
+      const resolved = resolveAuthError(error, t, t('auth.signup.tryAgain'), {
+        preferServerMessage: true,
+      });
+      showError(resolved.message);
     } finally {
       setTurnstileToken('');
       setIsLoading(false);

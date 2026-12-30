@@ -158,10 +158,7 @@ function makeNode(
             anc = anc.parent;
           }
           if (!inSvg) return false;
-          const attr = sel
-            .slice(5, -1)
-            .replace(/\\/g, '')
-            .toLowerCase();
+          const attr = sel.slice(5, -1).replace(/\\/g, '').toLowerCase();
           return attr in el.attributes;
         }
         return el.tagName === sel.toLowerCase();
@@ -182,7 +179,14 @@ function makeNode(
       const attrStr = Object.entries(this.attributes)
         .map(([k, v]) => ` ${k}="${v.replace(/"/g, '&quot;')}"`)
         .join('');
-      const voidTags = new Set(['meta', 'base', 'link', 'input', 'frame', 'area']);
+      const voidTags = new Set([
+        'meta',
+        'base',
+        'link',
+        'input',
+        'frame',
+        'area',
+      ]);
       if (voidTags.has(this.tagName)) {
         return `<${this.tagName}${attrStr}>`;
       }
@@ -214,7 +218,14 @@ class TreeDOMParser {
       const stack: MiniNode[] = [target];
       const tokenRe = /<(\/?)([a-zA-Z0-9_-]+)([^>]*)>|([^<]+)/g;
       let m: RegExpExecArray | null;
-      const voidTags = new Set(['meta', 'base', 'link', 'input', 'frame', 'area']);
+      const voidTags = new Set([
+        'meta',
+        'base',
+        'link',
+        'input',
+        'frame',
+        'area',
+      ]);
       while ((m = tokenRe.exec(chunk)) !== null) {
         if (m[4] !== undefined) {
           stack[stack.length - 1].children.push(m[4]);
@@ -351,7 +362,10 @@ test('runtime document rewriter blocks obfuscated URLs, comment breakouts, forma
     normalizeArtifactUrl('&#x6a;a\u200bvascript:\talert(1)'),
     'javascript:alert(1)'
   );
-  assert.equal(normalizeArtifactUrl('https:\\\\evil.example/a.js'), 'https://evil.example/a.js');
+  assert.equal(
+    normalizeArtifactUrl('https:\\\\evil.example/a.js'),
+    'https://evil.example/a.js'
+  );
 
   const hostileHtml = `<!DOCTYPE html>
 <html>
@@ -390,7 +404,10 @@ test('runtime document rewriter blocks obfuscated URLs, comment breakouts, forma
   assert.doesNotMatch(output, /<frame|<frameset/i);
   assert.doesNotMatch(output, /blob:https:\/\/evil\.example/i);
   assert.doesNotMatch(output, /allow="microphone"|allow="camera"/i);
-  assert.match(output, /<iframe src="\/local-safe" sandbox="" referrerpolicy="no-referrer">/);
+  assert.match(
+    output,
+    /<iframe src="\/local-safe" sandbox="" referrerpolicy="no-referrer">/
+  );
   assert.doesNotMatch(output, /target="_unfencedtop"|target="_top"/i);
   assert.match(output, /href="https:\/\/example\.org" target="_blank"/);
   assert.doesNotMatch(output, /data:image\/svg\+xml/i);
@@ -405,21 +422,33 @@ test('postMessage handshake validates window identity and origin', () => {
 
   assert.equal(
     isArtifactSandboxReady(
-      { source: win, origin: 'null', data: { type: 'libre-artifact:ready' } } as MessageEvent,
+      {
+        source: win,
+        origin: 'null',
+        data: { type: 'libre-artifact:ready' },
+      } as MessageEvent,
       frame
     ),
     true
   );
   assert.equal(
     isArtifactSandboxReady(
-      { source: {} as Window, origin: 'null', data: { type: 'libre-artifact:ready' } } as MessageEvent,
+      {
+        source: {} as Window,
+        origin: 'null',
+        data: { type: 'libre-artifact:ready' },
+      } as MessageEvent,
       frame
     ),
     false
   );
   assert.equal(
     isArtifactSandboxReady(
-      { source: win, origin: 'https://evil.example', data: { type: 'libre-artifact:ready' } } as MessageEvent,
+      {
+        source: win,
+        origin: 'https://evil.example',
+        data: { type: 'libre-artifact:ready' },
+      } as MessageEvent,
       frame
     ),
     false

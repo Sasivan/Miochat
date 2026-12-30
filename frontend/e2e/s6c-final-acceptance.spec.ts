@@ -160,17 +160,25 @@ test.describe('Stage 6 S6C Final Acceptance & Workflows', () => {
     await page.getByTestId('create-workflow-button').click();
     await expect(page.getByTestId('workflow-modal')).toBeVisible();
     await page.getByTestId('workflow-name-input').fill('Incident DAG');
-    await page.getByTestId('workflow-step-agent-0').selectOption('agent-triage');
-    await page.getByTestId('workflow-step-prompt-0').fill('Triage {{input.prompt}}');
+    await page
+      .getByTestId('workflow-step-agent-0')
+      .selectOption('agent-triage');
+    await page
+      .getByTestId('workflow-step-prompt-0')
+      .fill('Triage {{input.prompt}}');
 
     await page.getByTestId('workflow-add-condition-step').click();
-    await page.getByTestId('workflow-step-left-1').fill('{{steps.agent_1.output}}');
+    await page
+      .getByTestId('workflow-step-left-1')
+      .fill('{{steps.agent_1.output}}');
     await page.getByTestId('workflow-step-op-1').selectOption('contains');
     await page.getByTestId('workflow-step-right-1').fill('urgent');
 
     await page.getByTestId('workflow-add-tool-step').click();
     await page.getByTestId('workflow-step-tool-2').selectOption('builtin_echo');
-    await page.getByTestId('workflow-step-args-2').fill('{"text":"{{steps.agent_1.output}}"}');
+    await page
+      .getByTestId('workflow-step-args-2')
+      .fill('{"text":"{{steps.agent_1.output}}"}');
 
     await page.getByTestId('workflow-step-next-0').selectOption('condition_2');
     await page.getByTestId('workflow-step-then-1').selectOption('tool_3');
@@ -181,12 +189,16 @@ test.describe('Stage 6 S6C Final Acceptance & Workflows', () => {
     );
 
     await page.getByTestId('workflow-save-button').click();
-    await expect(page.getByTestId('workflow-card')).toContainText('Incident DAG');
+    await expect(page.getByTestId('workflow-card')).toContainText(
+      'Incident DAG'
+    );
 
     await page.getByTestId('workflow-run-button').click();
     await expect(page.getByTestId('workflow-run-drawer')).toBeVisible();
     await page.getByTestId('workflow-run-start-btn').click();
-    await expect(page.getByTestId('workflow-run-status')).toContainText('Completed');
+    await expect(page.getByTestId('workflow-run-status')).toContainText(
+      'Completed'
+    );
     await expect(page.getByTestId('workflow-branch-condition_2')).toContainText(
       'branch: then'
     );
@@ -207,7 +219,14 @@ test.describe('Stage 6 S6C Final Acceptance & Workflows', () => {
       maxRunTimeoutMs: 60000,
       createdAt: 1000,
       updatedAt: 1000,
-      steps: [{ id: 's1', type: 'agent', agentId: 'a1', promptTemplate: '{{input.q}}' }],
+      steps: [
+        {
+          id: 's1',
+          type: 'agent',
+          agentId: 'a1',
+          promptTemplate: '{{input.q}}',
+        },
+      ],
     };
 
     await mockLibreWebUiApi(page);
@@ -291,37 +310,40 @@ test.describe('Stage 6 S6C Final Acceptance & Workflows', () => {
         }),
       });
     });
-    await page.route('**/api/workflows/runs/wfrun-paused/approve', async route => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          success: true,
-          data: {
-            id: 'wfrun-paused',
-            workflowId: 'wf-approve',
-            userId: 'user-1',
-            status: 'completed',
-            input: { q: 'deploy' },
-            variables: {},
-            stepResults: [
-              {
-                stepId: 's1',
-                type: 'agent',
-                status: 'succeeded',
-                attempts: 1,
-                output: 'Approved <script>alert(1)</script>',
-                durationMs: 90,
-              },
-            ],
-            finalOutput: 'Approved <script>alert(1)</script>',
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-            finishedAt: Date.now(),
-          },
-        }),
-      });
-    });
+    await page.route(
+      '**/api/workflows/runs/wfrun-paused/approve',
+      async route => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            data: {
+              id: 'wfrun-paused',
+              workflowId: 'wf-approve',
+              userId: 'user-1',
+              status: 'completed',
+              input: { q: 'deploy' },
+              variables: {},
+              stepResults: [
+                {
+                  stepId: 's1',
+                  type: 'agent',
+                  status: 'succeeded',
+                  attempts: 1,
+                  output: 'Approved <script>alert(1)</script>',
+                  durationMs: 90,
+                },
+              ],
+              finalOutput: 'Approved <script>alert(1)</script>',
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+              finishedAt: Date.now(),
+            },
+          }),
+        });
+      }
+    );
 
     await page.goto('/workflows');
     await page.getByTestId('workflow-run-button').click();
@@ -334,7 +356,9 @@ test.describe('Stage 6 S6C Final Acceptance & Workflows', () => {
     );
 
     await page.getByTestId('workflow-approve-btn').click();
-    await expect(page.getByTestId('workflow-run-status')).toContainText('Completed');
+    await expect(page.getByTestId('workflow-run-status')).toContainText(
+      'Completed'
+    );
     await expect(page.getByTestId('workflow-final-output')).toContainText(
       'Approved <script>alert(1)</script>'
     );

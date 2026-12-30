@@ -20,6 +20,7 @@ import {
   validatePluginApiPath,
   validatePluginEndpointOverride,
 } from './pluginValidation.js';
+import { validateCloudflareAccountId } from './cloudflareWorkersAi.js';
 
 export type ValidatedPluginVariables = Record<
   string,
@@ -184,6 +185,19 @@ export function validatePluginVariables(
         };
       }
       validated[key] = validatedPath;
+      continue;
+    }
+
+    if (key === 'account_id' && str.length > 0) {
+      const validatedAccountId = validateCloudflareAccountId(str);
+      if (!validatedAccountId) {
+        return {
+          success: false,
+          error:
+            'Variable "account_id" must be 8-64 alphanumeric, hyphen, or underscore characters',
+        };
+      }
+      validated[key] = validatedAccountId;
       continue;
     }
 

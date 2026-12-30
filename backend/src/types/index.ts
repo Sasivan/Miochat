@@ -936,8 +936,22 @@ export interface Plugin {
    * places it in a known family. Absent means unknown, never "no".
    */
   model_reasoning?: Record<string, boolean>;
+  model_capabilities?: Record<
+    string,
+    { vision?: boolean; coding?: boolean; reasoning?: boolean }
+  >;
   capabilities?: PluginCapabilities; // Multi-capability support
   variables?: PluginVariableDefinition[];
+  custom_headers?: Record<string, string>;
+  manual_models?: string[];
+  free_tier_status?: 'free' | 'trial' | 'paid' | 'local' | 'unknown';
+  pricing_source?: string;
+  modalities?: string[];
+  supports_tools?: boolean;
+  supports_structured_output?: boolean;
+  availability_status?: 'active' | 'deprecated' | 'preview';
+  data_verified_at?: string;
+  deprecated?: string;
   active?: boolean;
   created_at?: number;
   updated_at?: number;

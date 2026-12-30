@@ -98,9 +98,11 @@ const gatewayRouteDeps: GatewayRouteDependencies = {
     pluginService.getGatewayPluginContext(plugin, userId),
 };
 
-const parseRequiredCapabilities = (raw: unknown): CapabilityName[] | undefined =>
+const parseRequiredCapabilities = (
+  raw: unknown
+): CapabilityName[] | undefined =>
   Array.isArray(raw)
-    ? (raw.filter((v): v is CapabilityName => typeof v === 'string'))
+    ? raw.filter((v): v is CapabilityName => typeof v === 'string')
     : undefined;
 
 const logger = createLogger('routes:chat');
@@ -709,7 +711,10 @@ router.post(
           sessionId,
           userId,
           messages: preparedGeneration.pluginMessages,
-          options: preparedGeneration.mergedOptions as unknown as Record<string, unknown>,
+          options: preparedGeneration.mergedOptions as unknown as Record<
+            string,
+            unknown
+          >,
           requiredCapabilities: parseRequiredCapabilities(
             req.body?.requiredCapabilities
           ),
@@ -1450,263 +1455,169 @@ router.post(
       await withGatewayRouteTurnLock(sessionId, async () => {
         // Add user message to session
         const userMessage = await chatService.addMessage(
-        sessionId,
-        {
-          role: 'user',
-          content: message,
-        },
-        userId
-      );
-
-      if (!userMessage) {
-        await streamEmit({
-          type: 'error',
-          error: 'Failed to add user message',
-        });
-        res.end();
-        return;
-      }
-
-      // Document context first, matching the WebSocket and non-stream
-      // paths; search composes on top of it.
-      let documentContext = EMPTY_CHAT_DOCUMENT_CONTEXT(message);
-      try {
-        documentContext = await buildChatDocumentContext(
-          message,
           sessionId,
-          userId,
-          signal
+          {
+            role: 'user',
+            content: message,
+          },
+          userId
         );
-      } catch (contextError) {
-        throwIfChatGenerationCancelled(signal);
-        logger.error('Error during document search:', contextError);
-      }
 
-      // Requested web search runs before generation and reports its own
-      // progress so the interface can show a searching state; failure
-      // degrades to a normal reply.
-      let webSearchSources: Array<{ title: string; url: string }> | undefined;
-      let searchEnhancedContent: string | undefined;
-      if (
-        req.body?.webSearch === true &&
-        (await isWebSearchAvailable()) &&
-        (await userCanUseWebSearch(await userModel.getUserById(userId)))
-      ) {
-        await streamEmit({ type: 'search', status: 'searching' });
-        try {
-          const { results } = await runPlannedWebSearch({
-            message,
-            session,
-            userId,
-            signal,
-          });
-          if (results.length > 0) {
-            searchEnhancedContent = buildWebSearchEnhancedContent(
-              documentContext.enhancedContent,
-              results,
-              message
-            );
-            webSearchSources = results.map(({ title, url }) => ({
-              title,
-              url,
-            }));
-          }
+        if (!userMessage) {
           await streamEmit({
-            type: 'search',
-            status: 'done',
-            sources: webSearchSources ?? [],
+            type: 'error',
+            error: 'Failed to add user message',
           });
-        } catch (searchError) {
-          throwIfChatGenerationCancelled(signal);
-          logger.error('Web search failed; answering without it:', searchError);
-          await streamEmit({
-            type: 'search',
-            status: 'failed',
-            error: getErrorMessage(searchError, 'Web search failed.'),
-          });
-        }
-      }
-      const withSearchSources = (
-        metadata: Record<string, unknown> | undefined
-      ): Record<string, unknown> | undefined => {
-        const extras: Record<string, unknown> = {};
-        if (webSearchSources?.length) {
-          extras.webSearchSources = webSearchSources;
-        }
-        if (documentContext.sources.length > 0) {
-          extras.ragSources = documentContext.sources;
-          extras.ragContextMode = documentContext.mode;
-        }
-        if (documentContext.fullContextSkipped) {
-          extras.ragFullContextSkipped = documentContext.fullContextSkipped;
-        }
-        return Object.keys(extras).length > 0
-          ? { ...(metadata ?? {}), ...extras }
-          : metadata;
-      };
-
-      const preparedGeneration =
-        await chatRequestService.prepareGenerationRequest({
-          session,
-          userId,
-          options,
-          persistedMessages: await chatService.getMessagesForContext(
-            sessionId,
-            userId,
-            undefined,
-            signal
-          ),
-          content: message,
-          enhancedContent:
-            searchEnhancedContent ?? documentContext.enhancedContent,
-          hasRelevantContext: Boolean(
-            searchEnhancedContent ?? documentContext.hasRelevantContext
-          ),
-          signal,
-        });
-      throwIfChatGenerationCancelled(signal);
-      const {
-        target,
-        actualModelName,
-        mergedOptions,
-        activePlugin,
-        ollamaMessages,
-        pluginMessages,
-        shouldStreamPlugin,
-      } = preparedGeneration;
-
-      const chatRequest = {
-        model: actualModelName,
-        messages: ollamaMessages,
-        stream: true,
-        options: mergedOptions as Record<string, unknown>,
-      };
-
-      let fullResponse = '';
-      let fullThinking = '';
-      let assistantProviderMetadata: Record<string, unknown> | undefined;
-      // Token counts a provider reported, in either the streaming or the
-      // non-streaming branch, so the statistics strip is not empty for them.
-      let streamedUsage:
-        { promptTokens?: number; completionTokens?: number } | undefined;
-      let streamedTimings:
-        { promptMs?: number; predictedMs?: number } | undefined;
-
-      // Agent CLIs and decision models both answer in one stream shape.
-      const directChunks = target.decision
-        ? (await getDecisionService()).streamChatTurn(
-            target.decision,
-            pluginMessages,
-            userId,
-            { questions: target.decision.questions, signal }
-          )
-        : target.providerType === 'agent' && target.providerId
-          ? agentCliService.executeAgentStreamRequest(
-              target.providerId,
-              pluginMessages,
-              userId,
-              { model: target.actualModelName, signal }
-            )
-          : undefined;
-      if (directChunks) {
-        for await (const chunk of directChunks) {
-          if (chunk.type === 'content' && chunk.content) {
-            fullResponse += chunk.content;
-            await streamEmit({
-              type: 'chunk',
-              content: chunk.content,
-              done: false,
-            });
-          } else if (chunk.type === 'reasoning' && chunk.content) {
-            fullThinking += chunk.content;
-            await streamEmit({
-              type: 'reasoning',
-              content: chunk.content,
-              done: false,
-            });
-          } else if (chunk.type === 'usage') {
-            if (chunk.usage)
-              streamedUsage = { ...streamedUsage, ...chunk.usage };
-            if (chunk.timings)
-              streamedTimings = { ...streamedTimings, ...chunk.timings };
-          } else if (chunk.type === 'done' && chunk.providerMetadata) {
-            assistantProviderMetadata = chunk.providerMetadata;
-          }
-        }
-
-        throwIfChatGenerationCancelled(signal);
-
-        const statistics = extractStatistics(
-          chatGenerationService.createStreamedChatResponse(
-            session.model,
-            fullResponse,
-            fullThinking || undefined,
-            assistantProviderMetadata,
-            streamedUsage,
-            streamedTimings
-          )
-        );
-        if (fullResponse || fullThinking) {
-          await chatService.addMessage(
-            sessionId,
-            {
-              role: 'assistant',
-              content: fullResponse,
-              thinking: fullThinking || undefined,
-              model: session.model,
-              statistics,
-              providerMetadata: withSearchSources(assistantProviderMetadata),
-            },
-            userId,
-            {
-              assertPersistenceAllowed: () =>
-                throwIfChatGenerationCancelled(signal),
-            }
-          );
-        }
-        await streamEmit({ type: 'done', statistics });
-        res.end();
-        return;
-      }
-
-      if (activePlugin) {
-        const extraProviderMetadata = withSearchSources(undefined);
-        const gatewayResult = await tryExecuteGatewayChat({
-          deps: gatewayRouteDeps,
-          plugin: activePlugin,
-          model: actualModelName,
-          sessionId,
-          userId,
-          messages: pluginMessages,
-          options: mergedOptions as unknown as Record<string, unknown>,
-          requiredCapabilities: parseRequiredCapabilities(
-            req.body?.requiredCapabilities
-          ),
-          allowExternalMedia: req.body?.allowExternalMedia === true,
-          extraProviderMetadata,
-          signal,
-          assertPersistenceAllowed: () =>
-            throwIfChatGenerationCancelled(signal),
-          streamEmit,
-        });
-        if (gatewayResult.handled) {
           res.end();
           return;
         }
-        if (shouldStreamPlugin) {
-          const toolCalls: Array<{
-            id: string;
-            name: string;
-            arguments: string;
-          }> = [];
-          for await (const chunk of pluginService.executePluginStreamRequest(
-            actualModelName,
-            pluginMessages,
-            mergedOptions,
+
+        // Document context first, matching the WebSocket and non-stream
+        // paths; search composes on top of it.
+        let documentContext = EMPTY_CHAT_DOCUMENT_CONTEXT(message);
+        try {
+          documentContext = await buildChatDocumentContext(
+            message,
+            sessionId,
             userId,
-            activePlugin.id,
             signal
-          )) {
+          );
+        } catch (contextError) {
+          throwIfChatGenerationCancelled(signal);
+          logger.error('Error during document search:', contextError);
+        }
+
+        // Requested web search runs before generation and reports its own
+        // progress so the interface can show a searching state; failure
+        // degrades to a normal reply.
+        let webSearchSources: Array<{ title: string; url: string }> | undefined;
+        let searchEnhancedContent: string | undefined;
+        if (
+          req.body?.webSearch === true &&
+          (await isWebSearchAvailable()) &&
+          (await userCanUseWebSearch(await userModel.getUserById(userId)))
+        ) {
+          await streamEmit({ type: 'search', status: 'searching' });
+          try {
+            const { results } = await runPlannedWebSearch({
+              message,
+              session,
+              userId,
+              signal,
+            });
+            if (results.length > 0) {
+              searchEnhancedContent = buildWebSearchEnhancedContent(
+                documentContext.enhancedContent,
+                results,
+                message
+              );
+              webSearchSources = results.map(({ title, url }) => ({
+                title,
+                url,
+              }));
+            }
+            await streamEmit({
+              type: 'search',
+              status: 'done',
+              sources: webSearchSources ?? [],
+            });
+          } catch (searchError) {
+            throwIfChatGenerationCancelled(signal);
+            logger.error(
+              'Web search failed; answering without it:',
+              searchError
+            );
+            await streamEmit({
+              type: 'search',
+              status: 'failed',
+              error: getErrorMessage(searchError, 'Web search failed.'),
+            });
+          }
+        }
+        const withSearchSources = (
+          metadata: Record<string, unknown> | undefined
+        ): Record<string, unknown> | undefined => {
+          const extras: Record<string, unknown> = {};
+          if (webSearchSources?.length) {
+            extras.webSearchSources = webSearchSources;
+          }
+          if (documentContext.sources.length > 0) {
+            extras.ragSources = documentContext.sources;
+            extras.ragContextMode = documentContext.mode;
+          }
+          if (documentContext.fullContextSkipped) {
+            extras.ragFullContextSkipped = documentContext.fullContextSkipped;
+          }
+          return Object.keys(extras).length > 0
+            ? { ...(metadata ?? {}), ...extras }
+            : metadata;
+        };
+
+        const preparedGeneration =
+          await chatRequestService.prepareGenerationRequest({
+            session,
+            userId,
+            options,
+            persistedMessages: await chatService.getMessagesForContext(
+              sessionId,
+              userId,
+              undefined,
+              signal
+            ),
+            content: message,
+            enhancedContent:
+              searchEnhancedContent ?? documentContext.enhancedContent,
+            hasRelevantContext: Boolean(
+              searchEnhancedContent ?? documentContext.hasRelevantContext
+            ),
+            signal,
+          });
+        throwIfChatGenerationCancelled(signal);
+        const {
+          target,
+          actualModelName,
+          mergedOptions,
+          activePlugin,
+          ollamaMessages,
+          pluginMessages,
+          shouldStreamPlugin,
+        } = preparedGeneration;
+
+        const chatRequest = {
+          model: actualModelName,
+          messages: ollamaMessages,
+          stream: true,
+          options: mergedOptions as Record<string, unknown>,
+        };
+
+        let fullResponse = '';
+        let fullThinking = '';
+        let assistantProviderMetadata: Record<string, unknown> | undefined;
+        // Token counts a provider reported, in either the streaming or the
+        // non-streaming branch, so the statistics strip is not empty for them.
+        let streamedUsage:
+          { promptTokens?: number; completionTokens?: number } | undefined;
+        let streamedTimings:
+          { promptMs?: number; predictedMs?: number } | undefined;
+
+        // Agent CLIs and decision models both answer in one stream shape.
+        const directChunks = target.decision
+          ? (await getDecisionService()).streamChatTurn(
+              target.decision,
+              pluginMessages,
+              userId,
+              { questions: target.decision.questions, signal }
+            )
+          : target.providerType === 'agent' && target.providerId
+            ? agentCliService.executeAgentStreamRequest(
+                target.providerId,
+                pluginMessages,
+                userId,
+                { model: target.actualModelName, signal }
+              )
+            : undefined;
+        if (directChunks) {
+          for await (const chunk of directChunks) {
             if (chunk.type === 'content' && chunk.content) {
               fullResponse += chunk.content;
               await streamEmit({
@@ -1721,233 +1632,330 @@ router.post(
                 content: chunk.content,
                 done: false,
               });
-            } else if (chunk.type === 'tool_call' && chunk.toolCall) {
-              toolCalls.push(chunk.toolCall);
             } else if (chunk.type === 'usage') {
-              if (chunk.usage) {
+              if (chunk.usage)
                 streamedUsage = { ...streamedUsage, ...chunk.usage };
-              }
-              if (chunk.timings) {
+              if (chunk.timings)
                 streamedTimings = { ...streamedTimings, ...chunk.timings };
-              }
-            } else if (chunk.type === 'done') {
-              if (chunk.doneReason?.startsWith('incomplete:')) {
-                const reason =
-                  chunk.doneReason.slice('incomplete:'.length) || 'unknown';
-                throw new Error(
-                  `Provider returned an incomplete response (${reason})`
-                );
-              }
-              assistantProviderMetadata = chunk.providerMetadata
-                ? {
-                    ...assistantProviderMetadata,
-                    ...chunk.providerMetadata,
-                  }
-                : assistantProviderMetadata;
+            } else if (chunk.type === 'done' && chunk.providerMetadata) {
+              assistantProviderMetadata = chunk.providerMetadata;
             }
           }
 
           throwIfChatGenerationCancelled(signal);
 
-          const toolContent = formatPluginStreamToolCalls(toolCalls);
-          if (toolContent) {
-            fullResponse += toolContent;
-            await streamEmit({
-              type: 'chunk',
-              content: toolContent,
-              done: false,
-            });
-          }
-        } else {
-          const generationResult =
-            await chatGenerationService.executeNonStreaming({
-              target,
-              ollamaMessages,
-              pluginMessages,
-              userId,
-              pluginFallbackPolicy: 'allow',
-              signal,
-            });
-          fullResponse = generationResult.assistantContent;
-          fullThinking = generationResult.assistantThinking || '';
-          streamedUsage = {
-            ...(generationResult.response.prompt_eval_count !== undefined
-              ? { promptTokens: generationResult.response.prompt_eval_count }
-              : {}),
-            ...(generationResult.response.eval_count !== undefined
-              ? { completionTokens: generationResult.response.eval_count }
-              : {}),
-          };
-          assistantProviderMetadata =
-            generationResult.response.message.providerMetadata;
-          if (fullThinking) {
-            await streamEmit({
-              type: 'reasoning',
-              content: fullThinking,
-              done: false,
-            });
-          }
-          await streamEmit({
-            type: 'chunk',
-            content: fullResponse,
-            done: false,
-          });
-        }
-
-        throwIfChatGenerationCancelled(signal);
-
-        if (fullResponse || fullThinking) {
-          await chatService.addMessage(
-            sessionId,
-            {
-              role: 'assistant',
-              content: fullResponse,
-              thinking: fullThinking || undefined,
-              model: session.model,
-              providerMetadata: withSearchSources(assistantProviderMetadata),
-              ...(streamedUsage?.promptTokens !== undefined ||
-              streamedUsage?.completionTokens !== undefined
-                ? {
-                    statistics: {
-                      ...(streamedUsage.promptTokens !== undefined
-                        ? { prompt_eval_count: streamedUsage.promptTokens }
-                        : {}),
-                      ...(streamedUsage.completionTokens !== undefined
-                        ? { eval_count: streamedUsage.completionTokens }
-                        : {}),
-                      ...(streamedTimings?.promptMs !== undefined
-                        ? {
-                            prompt_eval_duration:
-                              streamedTimings.promptMs * 1e6,
-                          }
-                        : {}),
-                      ...(streamedTimings?.predictedMs !== undefined
-                        ? {
-                            eval_duration: streamedTimings.predictedMs * 1e6,
-                          }
-                        : {}),
-                      ...(streamedTimings?.promptMs !== undefined &&
-                      streamedTimings?.predictedMs !== undefined
-                        ? {
-                            total_duration:
-                              (streamedTimings.promptMs +
-                                streamedTimings.predictedMs) *
-                              1e6,
-                          }
-                        : {}),
-                      ...(streamedUsage.completionTokens !== undefined &&
-                      streamedTimings?.predictedMs
-                        ? {
-                            tokens_per_second:
-                              Math.round(
-                                (streamedUsage.completionTokens /
-                                  (streamedTimings.predictedMs / 1000)) *
-                                  100
-                              ) / 100,
-                          }
-                        : {}),
-                      model: session.model,
-                    },
-                  }
-                : {}),
-            },
-            userId,
-            {
-              assertPersistenceAllowed: () =>
-                throwIfChatGenerationCancelled(signal),
-            }
+          const statistics = extractStatistics(
+            chatGenerationService.createStreamedChatResponse(
+              session.model,
+              fullResponse,
+              fullThinking || undefined,
+              assistantProviderMetadata,
+              streamedUsage,
+              streamedTimings
+            )
           );
+          if (fullResponse || fullThinking) {
+            await chatService.addMessage(
+              sessionId,
+              {
+                role: 'assistant',
+                content: fullResponse,
+                thinking: fullThinking || undefined,
+                model: session.model,
+                statistics,
+                providerMetadata: withSearchSources(assistantProviderMetadata),
+              },
+              userId,
+              {
+                assertPersistenceAllowed: () =>
+                  throwIfChatGenerationCancelled(signal),
+              }
+            );
+          }
+          await streamEmit({ type: 'done', statistics });
+          res.end();
+          return;
         }
-        await streamEmit({ type: 'done' });
-        res.end();
-        return;
-      }
 
-      // Generate streaming response using Ollama
-      await new Promise<void>(resolveStream => {
-        void ollamaService
-          .generateChatStreamResponse(
-            chatRequest,
-            chunk => {
-              const thinkingDelta = chunk.message.thinking || '';
-              if (thinkingDelta) {
-                fullThinking += thinkingDelta;
-                void streamEmit({
-                  type: 'reasoning',
-                  content: thinkingDelta,
+        if (activePlugin) {
+          const extraProviderMetadata = withSearchSources(undefined);
+          const gatewayResult = await tryExecuteGatewayChat({
+            deps: gatewayRouteDeps,
+            plugin: activePlugin,
+            model: actualModelName,
+            sessionId,
+            userId,
+            messages: pluginMessages,
+            options: mergedOptions as unknown as Record<string, unknown>,
+            requiredCapabilities: parseRequiredCapabilities(
+              req.body?.requiredCapabilities
+            ),
+            allowExternalMedia: req.body?.allowExternalMedia === true,
+            extraProviderMetadata,
+            signal,
+            assertPersistenceAllowed: () =>
+              throwIfChatGenerationCancelled(signal),
+            streamEmit,
+          });
+          if (gatewayResult.handled) {
+            res.end();
+            return;
+          }
+          if (shouldStreamPlugin) {
+            const toolCalls: Array<{
+              id: string;
+              name: string;
+              arguments: string;
+            }> = [];
+            for await (const chunk of pluginService.executePluginStreamRequest(
+              actualModelName,
+              pluginMessages,
+              mergedOptions,
+              userId,
+              activePlugin.id,
+              signal
+            )) {
+              if (chunk.type === 'content' && chunk.content) {
+                fullResponse += chunk.content;
+                await streamEmit({
+                  type: 'chunk',
+                  content: chunk.content,
                   done: false,
-                }).catch(() => controller.abort());
-              }
-
-              void emitDurable!({
-                type: 'chunk',
-                content: chunk.message.content || '',
-                done: chunk.done,
-              }).catch(() => controller.abort());
-
-              // Accumulate response content
-              if (chunk.message.content) {
-                fullResponse += chunk.message.content;
-              }
-            },
-            error => {
-              if (signal.aborted || res.writableEnded) {
-                resolveStream();
-                return;
-              }
-              void emitDurable!({ type: 'error', error: error.message })
-                .catch(() => undefined)
-                .finally(() => {
-                  res.end();
-                  resolveStream();
                 });
-            },
-            () => {
-              if (signal.aborted || res.writableEnded) {
-                resolveStream();
-                return;
-              }
-              void (async () => {
-                if (fullResponse || fullThinking) {
-                  await chatService.addMessage(
-                    sessionId,
-                    {
-                      role: 'assistant',
-                      content: fullResponse,
-                      thinking: fullThinking || undefined,
-                      model: session.model,
-                      providerMetadata: withSearchSources(undefined),
-                    },
-                    userId,
-                    {
-                      assertPersistenceAllowed: () =>
-                        throwIfChatGenerationCancelled(signal),
-                    }
+              } else if (chunk.type === 'reasoning' && chunk.content) {
+                fullThinking += chunk.content;
+                await streamEmit({
+                  type: 'reasoning',
+                  content: chunk.content,
+                  done: false,
+                });
+              } else if (chunk.type === 'tool_call' && chunk.toolCall) {
+                toolCalls.push(chunk.toolCall);
+              } else if (chunk.type === 'usage') {
+                if (chunk.usage) {
+                  streamedUsage = { ...streamedUsage, ...chunk.usage };
+                }
+                if (chunk.timings) {
+                  streamedTimings = { ...streamedTimings, ...chunk.timings };
+                }
+              } else if (chunk.type === 'done') {
+                if (chunk.doneReason?.startsWith('incomplete:')) {
+                  const reason =
+                    chunk.doneReason.slice('incomplete:'.length) || 'unknown';
+                  throw new Error(
+                    `Provider returned an incomplete response (${reason})`
                   );
                 }
-                if (signal.aborted || res.writableEnded) return;
-                await emitDurable!({ type: 'done' });
-                res.end();
-              })()
-                .catch(error => {
+                assistantProviderMetadata = chunk.providerMetadata
+                  ? {
+                      ...assistantProviderMetadata,
+                      ...chunk.providerMetadata,
+                    }
+                  : assistantProviderMetadata;
+              }
+            }
+
+            throwIfChatGenerationCancelled(signal);
+
+            const toolContent = formatPluginStreamToolCalls(toolCalls);
+            if (toolContent) {
+              fullResponse += toolContent;
+              await streamEmit({
+                type: 'chunk',
+                content: toolContent,
+                done: false,
+              });
+            }
+          } else {
+            const generationResult =
+              await chatGenerationService.executeNonStreaming({
+                target,
+                ollamaMessages,
+                pluginMessages,
+                userId,
+                pluginFallbackPolicy: 'allow',
+                signal,
+              });
+            fullResponse = generationResult.assistantContent;
+            fullThinking = generationResult.assistantThinking || '';
+            streamedUsage = {
+              ...(generationResult.response.prompt_eval_count !== undefined
+                ? { promptTokens: generationResult.response.prompt_eval_count }
+                : {}),
+              ...(generationResult.response.eval_count !== undefined
+                ? { completionTokens: generationResult.response.eval_count }
+                : {}),
+            };
+            assistantProviderMetadata =
+              generationResult.response.message.providerMetadata;
+            if (fullThinking) {
+              await streamEmit({
+                type: 'reasoning',
+                content: fullThinking,
+                done: false,
+              });
+            }
+            await streamEmit({
+              type: 'chunk',
+              content: fullResponse,
+              done: false,
+            });
+          }
+
+          throwIfChatGenerationCancelled(signal);
+
+          if (fullResponse || fullThinking) {
+            await chatService.addMessage(
+              sessionId,
+              {
+                role: 'assistant',
+                content: fullResponse,
+                thinking: fullThinking || undefined,
+                model: session.model,
+                providerMetadata: withSearchSources(assistantProviderMetadata),
+                ...(streamedUsage?.promptTokens !== undefined ||
+                streamedUsage?.completionTokens !== undefined
+                  ? {
+                      statistics: {
+                        ...(streamedUsage.promptTokens !== undefined
+                          ? { prompt_eval_count: streamedUsage.promptTokens }
+                          : {}),
+                        ...(streamedUsage.completionTokens !== undefined
+                          ? { eval_count: streamedUsage.completionTokens }
+                          : {}),
+                        ...(streamedTimings?.promptMs !== undefined
+                          ? {
+                              prompt_eval_duration:
+                                streamedTimings.promptMs * 1e6,
+                            }
+                          : {}),
+                        ...(streamedTimings?.predictedMs !== undefined
+                          ? {
+                              eval_duration: streamedTimings.predictedMs * 1e6,
+                            }
+                          : {}),
+                        ...(streamedTimings?.promptMs !== undefined &&
+                        streamedTimings?.predictedMs !== undefined
+                          ? {
+                              total_duration:
+                                (streamedTimings.promptMs +
+                                  streamedTimings.predictedMs) *
+                                1e6,
+                            }
+                          : {}),
+                        ...(streamedUsage.completionTokens !== undefined &&
+                        streamedTimings?.predictedMs
+                          ? {
+                              tokens_per_second:
+                                Math.round(
+                                  (streamedUsage.completionTokens /
+                                    (streamedTimings.predictedMs / 1000)) *
+                                    100
+                                ) / 100,
+                            }
+                          : {}),
+                        model: session.model,
+                      },
+                    }
+                  : {}),
+              },
+              userId,
+              {
+                assertPersistenceAllowed: () =>
+                  throwIfChatGenerationCancelled(signal),
+              }
+            );
+          }
+          await streamEmit({ type: 'done' });
+          res.end();
+          return;
+        }
+
+        // Generate streaming response using Ollama
+        await new Promise<void>(resolveStream => {
+          void ollamaService
+            .generateChatStreamResponse(
+              chatRequest,
+              chunk => {
+                const thinkingDelta = chunk.message.thinking || '';
+                if (thinkingDelta) {
+                  fullThinking += thinkingDelta;
+                  void streamEmit({
+                    type: 'reasoning',
+                    content: thinkingDelta,
+                    done: false,
+                  }).catch(() => controller.abort());
+                }
+
+                void emitDurable!({
+                  type: 'chunk',
+                  content: chunk.message.content || '',
+                  done: chunk.done,
+                }).catch(() => controller.abort());
+
+                // Accumulate response content
+                if (chunk.message.content) {
+                  fullResponse += chunk.message.content;
+                }
+              },
+              error => {
+                if (signal.aborted || res.writableEnded) {
+                  resolveStream();
+                  return;
+                }
+                void emitDurable!({ type: 'error', error: error.message })
+                  .catch(() => undefined)
+                  .finally(() => {
+                    res.end();
+                    resolveStream();
+                  });
+              },
+              () => {
+                if (signal.aborted || res.writableEnded) {
+                  resolveStream();
+                  return;
+                }
+                void (async () => {
+                  if (fullResponse || fullThinking) {
+                    await chatService.addMessage(
+                      sessionId,
+                      {
+                        role: 'assistant',
+                        content: fullResponse,
+                        thinking: fullThinking || undefined,
+                        model: session.model,
+                        providerMetadata: withSearchSources(undefined),
+                      },
+                      userId,
+                      {
+                        assertPersistenceAllowed: () =>
+                          throwIfChatGenerationCancelled(signal),
+                      }
+                    );
+                  }
                   if (signal.aborted || res.writableEnded) return;
-                  void emitDurable!({
-                    type: 'error',
-                    error: getErrorMessage(error, 'Failed to save response'),
+                  await emitDurable!({ type: 'done' });
+                  res.end();
+                })()
+                  .catch(error => {
+                    if (signal.aborted || res.writableEnded) return;
+                    void emitDurable!({
+                      type: 'error',
+                      error: getErrorMessage(error, 'Failed to save response'),
+                    })
+                      .catch(() => undefined)
+                      .finally(() => res.end());
                   })
-                    .catch(() => undefined)
-                    .finally(() => res.end());
-                })
-                .finally(() => resolveStream());
-            },
-            signal,
-            { userId }
-          )
-          .catch(err => {
-            resolveStream();
-            throw err;
-          });
-      });
+                  .finally(() => resolveStream());
+              },
+              signal,
+              { userId }
+            )
+            .catch(err => {
+              resolveStream();
+              throw err;
+            });
+        });
       });
     } catch (error: unknown) {
       if (isChatGenerationCancelled(error, signal)) {
@@ -2495,7 +2503,10 @@ router.post(
       }
       res.status(500).json({
         success: false,
-        error: getErrorMessage(error, 'Failed to execute agent in chat session'),
+        error: getErrorMessage(
+          error,
+          'Failed to execute agent in chat session'
+        ),
       });
     }
   }

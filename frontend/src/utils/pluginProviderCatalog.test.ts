@@ -21,6 +21,7 @@ import type { Plugin } from '@/types';
 import {
   buildPluginProviderCatalog,
   getPluginChatModels,
+  pluginMatchesProviderFilter,
   pluginMatchesProviderSearch,
   pluginSupportsModelRefresh,
 } from './pluginProviderCatalog';
@@ -158,4 +159,46 @@ test('OpenRouter can list a model in both text and media catalogs', () => {
   };
   assert.deepEqual(getPluginChatModels(input), [text, audio]);
   assert.deepEqual(getPluginChatModels({ ...input, id: 'other' }), []);
+});
+
+test('filters providers by free tier, local, modalities, reasoning, coding, and deprecated status', () => {
+  const freeVisionPlugin: Plugin = {
+    ...plugin,
+    id: 'nvidia',
+    free_tier_status: 'free',
+    modalities: ['text', 'vision'],
+    manual_models: ['deepseek-ai/deepseek-r1', 'qwen/qwen2.5-coder-32b'],
+  };
+  const deprecatedPlugin: Plugin = {
+    ...plugin,
+    id: 'github',
+    availability_status: 'deprecated',
+    deprecated: 'Retired upstream',
+  };
+  const localPlugin: Plugin = {
+    ...plugin,
+    id: 'vllm',
+    free_tier_status: 'local',
+    model_map: ['llama3'],
+  };
+
+  assert.equal(pluginMatchesProviderFilter(freeVisionPlugin, 'all'), true);
+  assert.equal(pluginMatchesProviderFilter(freeVisionPlugin, 'free'), true);
+  assert.equal(pluginMatchesProviderFilter(freeVisionPlugin, 'vision'), true);
+  assert.equal(pluginMatchesProviderFilter(freeVisionPlugin, 'coding'), true);
+  assert.equal(
+    pluginMatchesProviderFilter(freeVisionPlugin, 'reasoning'),
+    true
+  );
+  assert.equal(pluginMatchesProviderFilter(freeVisionPlugin, 'local'), false);
+
+  assert.equal(pluginMatchesProviderFilter(localPlugin, 'local'), true);
+  assert.equal(
+    pluginMatchesProviderFilter(deprecatedPlugin, 'deprecated'),
+    true
+  );
+  assert.equal(
+    pluginMatchesProviderSearch(freeVisionPlugin, 'deepseek-r1'),
+    true
+  );
 });

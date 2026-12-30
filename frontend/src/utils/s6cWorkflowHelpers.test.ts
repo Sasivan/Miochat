@@ -33,7 +33,9 @@ import type { Workflow } from './api/workflowsApi';
 
 test('extractTemplateRefs & isValidTemplateRef allow safe paths and reject unsafe/code refs', () => {
   assert.deepEqual(
-    extractTemplateRefs('Hi {{input.name}}, prev={{steps.step_1.output}}, v={{vars.tone}}'),
+    extractTemplateRefs(
+      'Hi {{input.name}}, prev={{steps.step_1.output}}, v={{vars.tone}}'
+    ),
     ['input.name', 'steps.step_1.output', 'vars.tone']
   );
   assert.equal(isValidTemplateRef('input.prompt'), true);
@@ -74,7 +76,12 @@ test('detectWorkflowCycle catches direct loops and multi-node cycles while allow
       },
       { id: 'left', type: 'tool', toolName: 't1', nextStepId: 'finish' },
       { id: 'right', type: 'tool', toolName: 't2', nextStepId: 'finish' },
-      { id: 'finish', type: 'agent', agentId: 'a1', promptTemplate: '{{input.ok}}' },
+      {
+        id: 'finish',
+        type: 'agent',
+        agentId: 'a1',
+        promptTemplate: '{{input.ok}}',
+      },
     ]),
     false
   );
@@ -111,21 +118,29 @@ test('validateWorkflowInput accepts valid Agent + Tool + Condition DAG and catch
   });
   assert.equal(valid.valid, true);
   assert.equal(valid.errors.length, 0);
-  assert.equal(buildWorkflowEdges([
-    {
-      id: 'check',
-      type: 'condition',
-      expression: { left: '{{input.x}}', op: 'exists' },
-      thenStepId: 'a',
-      elseStepId: 'b',
-    },
-  ]).length, 2);
+  assert.equal(
+    buildWorkflowEdges([
+      {
+        id: 'check',
+        type: 'condition',
+        expression: { left: '{{input.x}}', op: 'exists' },
+        thenStepId: 'a',
+        elseStepId: 'b',
+      },
+    ]).length,
+    2
+  );
 
   const invalid = validateWorkflowInput({
     name: '',
     steps: [
       { id: 'bad id!', type: 'agent', promptTemplate: '{{process.env.KEY}}' },
-      { id: 'cond', type: 'condition', expression: { left: '', op: 'eq' }, thenStepId: 'missing' },
+      {
+        id: 'cond',
+        type: 'condition',
+        expression: { left: '', op: 'eq' },
+        thenStepId: 'missing',
+      },
     ],
   });
   assert.equal(invalid.valid, false);
@@ -134,7 +149,9 @@ test('validateWorkflowInput accepts valid Agent + Tool + Condition DAG and catch
 
 test('parseJsonObjectField safely rejects non-objects and invalid JSON', () => {
   assert.deepEqual(parseJsonObjectField('', 'Args'), { value: {} });
-  assert.deepEqual(parseJsonObjectField('{"a": 1}', 'Args'), { value: { a: 1 } });
+  assert.deepEqual(parseJsonObjectField('{"a": 1}', 'Args'), {
+    value: { a: 1 },
+  });
   assert.ok(parseJsonObjectField('[1,2]', 'Args').error);
   assert.ok(parseJsonObjectField('{bad', 'Args').error);
 });
@@ -165,6 +182,9 @@ test('duplicateWorkflowPayload, filterWorkflows, createDefaultStep, and status l
     filterWorkflows([wf], { query: '', status: 'disabled' }).length,
     0
   );
-  assert.equal(formatWorkflowStatusLabel('awaiting_approval'), 'Awaiting Approval');
+  assert.equal(
+    formatWorkflowStatusLabel('awaiting_approval'),
+    'Awaiting Approval'
+  );
   assert.equal(formatWorkflowStatusLabel('completed'), 'Completed');
 });

@@ -43,6 +43,8 @@ import {
   buildToolCatalog,
   executeToolCall,
 } from './toolGatewayService.js';
+import { findStandingApproval } from './toolApprovalService.js';
+import { listSkills, SKILL_APPROVAL_TOOLS } from './skillService.js';
 import type { AgentPermissionMode } from './customAgentService.js';
 
 export type ToolPermissionTier =
@@ -53,11 +55,7 @@ export type ToolPermissionTier =
   | 'restricted';
 
 export type NormalizedToolSource =
-  | 'builtin'
-  | 'openapi'
-  | 'mcp'
-  | 'stage5_workspace'
-  | 'strands_workspace';
+  'builtin' | 'openapi' | 'mcp' | 'stage5_workspace' | 'strands_workspace';
 
 export type ToolRegistryErrorCode =
   | 'VALIDATION_ERROR'
@@ -156,9 +154,14 @@ const ALLOWED_ARTIFACT_TYPES = new Set([
   'text',
 ]);
 
-function classifyBuiltinTier(name: string, sideEffect: boolean): ToolPermissionTier {
-  if (name === 'web_search' || name === 'web_fetch_safe') return 'network_egress';
-  if (READ_ONLY_BUILTINS.has(name) || name === 'get_work_status') return 'read_only';
+function classifyBuiltinTier(
+  name: string,
+  sideEffect: boolean
+): ToolPermissionTier {
+  if (name === 'web_search' || name === 'web_fetch_safe')
+    return 'network_egress';
+  if (READ_ONLY_BUILTINS.has(name) || name === 'get_work_status')
+    return 'read_only';
   if (WORKSPACE_WRITE_BUILTINS.has(name) || name === 'create_artifact') {
     return 'workspace_write';
   }
@@ -197,7 +200,9 @@ export function validateToolArguments(
 
   const record = args as Record<string, unknown>;
   const required = Array.isArray(schema.required)
-    ? schema.required.filter((entry): entry is string => typeof entry === 'string')
+    ? schema.required.filter(
+        (entry): entry is string => typeof entry === 'string'
+      )
     : [];
   const properties =
     schema.properties &&
@@ -236,18 +241,12 @@ export function validateToolArguments(
         errors.push(`Parameter "${key}" must be a string`);
         continue;
       }
-      if (
-        typeof prop.minLength === 'number' &&
-        val.length < prop.minLength
-      ) {
+      if (typeof prop.minLength === 'number' && val.length < prop.minLength) {
         errors.push(
           `Parameter "${key}" must be at least ${prop.minLength} characters`
         );
       }
-      if (
-        typeof prop.maxLength === 'number' &&
-        val.length > prop.maxLength
-      ) {
+      if (typeof prop.maxLength === 'number' && val.length > prop.maxLength) {
         errors.push(
           `Parameter "${key}" exceeds max length of ${prop.maxLength}`
         );
@@ -361,7 +360,8 @@ const STAGE5_WORKSPACE_TOOLS: readonly RegistryToolDescriptor[] = [
         language: {
           type: 'string',
           maxLength: 48,
-          description: 'Optional programming language identifier for code artifacts',
+          description:
+            'Optional programming language identifier for code artifacts',
         },
       },
       required: ['title', 'artifactType', 'content'],
@@ -394,7 +394,8 @@ const STRANDS_VIRTUAL_DESCRIPTORS: readonly RegistryToolDescriptor[] = [
   {
     name: 'strands:read',
     toolName: 'read',
-    description: 'Jailed Strands workspace file read (available only inside Strands turns).',
+    description:
+      'Jailed Strands workspace file read (available only inside Strands turns).',
     source: 'strands_workspace',
     permissionTier: 'read_only',
     sideEffect: false,
@@ -407,7 +408,8 @@ const STRANDS_VIRTUAL_DESCRIPTORS: readonly RegistryToolDescriptor[] = [
   {
     name: 'strands:write',
     toolName: 'write',
-    description: 'Jailed Strands workspace file write (available only inside Strands turns).',
+    description:
+      'Jailed Strands workspace file write (available only inside Strands turns).',
     source: 'strands_workspace',
     permissionTier: 'workspace_write',
     sideEffect: true,
@@ -420,7 +422,8 @@ const STRANDS_VIRTUAL_DESCRIPTORS: readonly RegistryToolDescriptor[] = [
   {
     name: 'strands:edit',
     toolName: 'edit',
-    description: 'Jailed Strands workspace file edit (available only inside Strands turns).',
+    description:
+      'Jailed Strands workspace file edit (available only inside Strands turns).',
     source: 'strands_workspace',
     permissionTier: 'workspace_write',
     sideEffect: true,
@@ -584,7 +587,10 @@ async function executeStage5WorkspaceTool(
     const rawUrl = String(args.url);
     const maxChars =
       typeof args.maxChars === 'number'
-        ? Math.min(Math.max(Math.trunc(args.maxChars), 100), MAX_FETCH_TEXT_CHARS)
+        ? Math.min(
+            Math.max(Math.trunc(args.maxChars), 100),
+            MAX_FETCH_TEXT_CHARS
+          )
         : MAX_FETCH_TEXT_CHARS;
 
     validateToolServerUrl(rawUrl);
@@ -691,7 +697,10 @@ async function executeStage5WorkspaceTool(
     try {
       const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
       if (taskId) {
-        const detail = await workTaskService.getTaskDetail(taskId, actor.userId);
+        const detail = await workTaskService.getTaskDetail(
+          taskId,
+          actor.userId
+        );
         if (!detail) {
           return {
             ok: false,
@@ -746,9 +755,7 @@ async function executeStage5WorkspaceTool(
           dockerSocketExposed: false,
           socketFreeIsolation: true,
           reason:
-            error instanceof Error
-              ? error.message
-              : 'Work runtime unavailable',
+            error instanceof Error ? error.message : 'Work runtime unavailable',
         }),
         structuredOutput: {
           available: false,
@@ -772,7 +779,10 @@ export async function executeRegistryTool(
   request: RegistryExecuteRequest
 ): Promise<RegistryExecuteResult> {
   const startedAt = Date.now();
-  const timeoutMs = Math.min(Math.max(request.timeoutMs ?? 15_000, 500), 60_000);
+  const timeoutMs = Math.min(
+    Math.max(request.timeoutMs ?? 15_000, 500),
+    60_000
+  );
 
   const registry = await buildUnifiedToolRegistry(request.actor, {
     ...(request.sessionId ? { sessionId: request.sessionId } : {}),
@@ -837,10 +847,7 @@ export async function executeRegistryTool(
     };
   }
 
-  if (
-    request.allowedTools &&
-    !request.allowedTools.includes(descriptor.name)
-  ) {
+  if (request.allowedTools && !request.allowedTools.includes(descriptor.name)) {
     const durationMs = Date.now() - startedAt;
     const auditId = recordToolExecutionAuditRow({
       userId: request.actor.userId,
@@ -868,43 +875,92 @@ export async function executeRegistryTool(
     };
   }
 
+  // Restricted mode and restricted tools can never be bypassed, even post-approval.
+  if (
+    descriptor.permissionTier === 'restricted' ||
+    (request.permissionMode === 'restricted' &&
+      descriptor.permissionTier !== 'read_only')
+  ) {
+    const durationMs = Date.now() - startedAt;
+    const auditId = recordToolExecutionAuditRow({
+      userId: request.actor.userId,
+      agentId: request.agentId,
+      runId: request.runId,
+      workflowRunId: request.workflowRunId,
+      toolName: descriptor.name,
+      source: descriptor.source,
+      permissionTier: descriptor.permissionTier,
+      status: 'denied',
+      durationMs,
+      args: request.args,
+      error: `Blocked by restricted permission mode (${descriptor.permissionTier})`,
+    });
+    return {
+      ok: false,
+      toolName: descriptor.name,
+      source: descriptor.source,
+      permissionTier: descriptor.permissionTier,
+      outputText: `Tool "${descriptor.name}" (${descriptor.permissionTier}) is not allowed under restricted permission mode.`,
+      truncated: false,
+      durationMs,
+      errorCode: 'PERMISSION_DENIED',
+      auditId,
+    };
+  }
+
   if (!request.bypassTierGate) {
-    if (
-      request.permissionMode === 'restricted' &&
-      descriptor.permissionTier !== 'read_only'
-    ) {
-      const durationMs = Date.now() - startedAt;
-      const auditId = recordToolExecutionAuditRow({
-        userId: request.actor.userId,
-        agentId: request.agentId,
-        runId: request.runId,
-        workflowRunId: request.workflowRunId,
-        toolName: descriptor.name,
-        source: descriptor.source,
-        permissionTier: descriptor.permissionTier,
-        status: 'denied',
-        durationMs,
-        args: request.args,
-        error: `Blocked by restricted permission mode (${descriptor.permissionTier})`,
-      });
-      return {
-        ok: false,
-        toolName: descriptor.name,
-        source: descriptor.source,
-        permissionTier: descriptor.permissionTier,
-        outputText: `Tool "${descriptor.name}" (${descriptor.permissionTier}) is not allowed under restricted permission mode.`,
-        truncated: false,
-        durationMs,
-        errorCode: 'PERMISSION_DENIED',
-        auditId,
-      };
+    let forcedBySkill: string | null = null;
+    if (request.skillIds && request.skillIds.length > 0) {
+      const skills = await listSkills(request.actor.userId);
+      for (const skill of skills) {
+        if (
+          !skill.enabled ||
+          !request.skillIds.includes(skill.id) ||
+          skill.approvalPolicy !== 'always'
+        ) {
+          continue;
+        }
+        const coversTool =
+          skill.approvalTools.length > 0
+            ? skill.approvalTools.includes(descriptor.toolName) ||
+              skill.approvalTools.includes(descriptor.name)
+            : SKILL_APPROVAL_TOOLS.includes(descriptor.toolName) ||
+              descriptor.permissionTier !== 'read_only';
+        if (coversTool) {
+          forcedBySkill = skill.name;
+          break;
+        }
+      }
     }
 
-    if (
+    const standing =
+      forcedBySkill === null
+        ? await findStandingApproval(
+            request.actor.userId,
+            descriptor.effectiveTool?.serverId ?? null,
+            descriptor.toolName,
+            request.sessionId ?? null
+          )
+        : null;
+
+    const needsAskApproval =
       request.permissionMode === 'ask' &&
-      descriptor.permissionTier !== 'read_only'
+      descriptor.permissionTier !== 'read_only';
+    const needsExternalApproval =
+      request.permissionMode === 'auto_safe' &&
+      descriptor.permissionTier === 'external_side_effect';
+
+    if (
+      forcedBySkill !== null ||
+      ((needsAskApproval || needsExternalApproval) && !standing)
     ) {
       const durationMs = Date.now() - startedAt;
+      const reason =
+        forcedBySkill !== null
+          ? `Skill "${forcedBySkill}" requires explicit approval before running "${descriptor.name}"`
+          : needsExternalApproval
+            ? `External side-effect tool "${descriptor.name}" requires explicit approval`
+            : 'Explicit approval required';
       const auditId = recordToolExecutionAuditRow({
         userId: request.actor.userId,
         agentId: request.agentId,
@@ -916,14 +972,17 @@ export async function executeRegistryTool(
         status: 'denied',
         durationMs,
         args: request.args,
-        error: 'Explicit approval required',
+        error: reason,
       });
       return {
         ok: false,
         toolName: descriptor.name,
         source: descriptor.source,
         permissionTier: descriptor.permissionTier,
-        outputText: `Tool "${descriptor.name}" requires explicit approval before execution.`,
+        outputText:
+          forcedBySkill !== null
+            ? `${reason}.`
+            : `Tool "${descriptor.name}" requires explicit approval before execution.`,
         truncated: false,
         durationMs,
         errorCode: 'APPROVAL_REQUIRED',
@@ -932,7 +991,10 @@ export async function executeRegistryTool(
     }
   }
 
-  const schemaCheck = validateToolArguments(descriptor.paramsSchema, request.args);
+  const schemaCheck = validateToolArguments(
+    descriptor.paramsSchema,
+    request.args
+  );
   if (!schemaCheck.valid) {
     const durationMs = Date.now() - startedAt;
     const message = schemaCheck.errors.join('; ');
@@ -1041,9 +1103,7 @@ export async function executeRegistryTool(
     };
   } catch (error) {
     const durationMs = Date.now() - startedAt;
-    const isTimeout =
-      controller.signal.aborted &&
-      !request.signal?.aborted;
+    const isTimeout = controller.signal.aborted && !request.signal?.aborted;
     const code: ToolRegistryErrorCode = isTimeout
       ? 'TIMEOUT'
       : error instanceof ToolEgressError

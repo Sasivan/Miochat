@@ -40,6 +40,7 @@ import { TurnstileWidget } from '@/components/TurnstileWidget';
 import { createLogger } from '@/utils/logger';
 import { getPasswordPolicyErrorKey } from '@/utils/passwordPolicy';
 import { PasswordStrengthMeter } from '@/components/PasswordStrengthMeter';
+import { resolveAuthError } from '@/utils/authError';
 
 const logger = createLogger('components:first-time-setup');
 
@@ -68,6 +69,7 @@ export const FirstTimeSetup: React.FC<FirstTimeSetupProps> = ({
   const [keyLoadFailed, setKeyLoadFailed] = useState(false);
   const [keyAttempt, setKeyAttempt] = useState(0);
   const [turnstileToken, setTurnstileToken] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
   const { login, systemInfo } = useAuthStore();
   const turnstileSiteKey = systemInfo?.turnstile?.siteKey;
   const isTurnstileEnabled = Boolean(
@@ -109,27 +111,33 @@ export const FirstTimeSetup: React.FC<FirstTimeSetupProps> = ({
     setKeyAttempt(attempt => attempt + 1);
   };
 
+  const showAdminError = (message: string) => {
+    setFormError(message);
+    toast.error(message);
+  };
+
   const handleCreateAdmin = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    setFormError(null);
 
     if (!username.trim() || !password.trim() || !confirmPassword.trim()) {
-      toast.error(t('setup.admin.fillAllFields'));
+      showAdminError(t('setup.admin.fillAllFields'));
       return;
     }
 
     if (password !== confirmPassword) {
-      toast.error(t('auth.signup.passwordMismatch'));
+      showAdminError(t('auth.signup.passwordMismatch'));
       return;
     }
 
     const passwordErrorKey = getPasswordPolicyErrorKey(password);
     if (passwordErrorKey) {
-      toast.error(t(passwordErrorKey));
+      showAdminError(t(passwordErrorKey));
       return;
     }
 
     if (isTurnstileEnabled && !turnstileToken) {
-      toast.error(t('auth.signup.tryAgain'));
+      showAdminError(t('auth.signup.tryAgain'));
       return;
     }
 
@@ -145,7 +153,7 @@ export const FirstTimeSetup: React.FC<FirstTimeSetupProps> = ({
 
       if (response.success && response.data) {
         if ('approvalRequired' in response.data) {
-          toast.error(
+          showAdminError(
             t(
               'setup.admin.approvalUnexpected',
               'The initial administrator could not be activated. Please try again.'
@@ -159,11 +167,14 @@ export const FirstTimeSetup: React.FC<FirstTimeSetupProps> = ({
         // Show encryption key step before completing
         setStep('encryption-key');
       } else {
-        toast.error(response.message || t('setup.admin.failed'));
+        showAdminError(response.message || t('setup.admin.failed'));
       }
-    } catch (error) {
+    } catch (error: unknown) {
       logger.error('Admin creation error:', error);
-      toast.error(t('setup.admin.failed'));
+      const resolved = resolveAuthError(error, t, t('setup.admin.failed'), {
+        preferServerMessage: true,
+      });
+      showAdminError(resolved.message);
     } finally {
       setTurnstileToken('');
       setIsLoading(false);
@@ -603,6 +614,15 @@ export const FirstTimeSetup: React.FC<FirstTimeSetupProps> = ({
                 )}
               </button>
             </div>
+            {formError && (
+              <p
+                id='setup-admin-error'
+                role='alert'
+                className='rounded-xl border border-error-700/30 bg-error-500/10 px-3 py-2 text-sm text-error-700 dark:text-error-400'
+              >
+                {formError}
+              </p>
+            )}
           </form>
 
           <div className='mt-6 text-center'>

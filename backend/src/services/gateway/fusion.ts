@@ -92,6 +92,7 @@ export interface FusionExecutionRecord {
   userId?: string;
   ownerHash: string;
   status:
+    | 'running'
     | 'completed'
     | 'insufficient_responses'
     | 'partial_synthesis_failed'
@@ -102,6 +103,7 @@ export interface FusionExecutionRecord {
   promptSha256: string;
   modelKeys: string[];
   synthesisModelKey: string;
+  includeSynthesis?: boolean;
   estimatedRequestCount: number;
   actualRequestCount: number;
   quotaStatus: 'unknown';
@@ -109,7 +111,13 @@ export interface FusionExecutionRecord {
   proposerResponses: FusionProposerResponse[];
   comparison: FusionComparisonResult;
   synthesis: {
-    status: 'completed' | 'skipped' | 'failed' | 'timed_out' | 'cancelled';
+    status:
+      | 'pending'
+      | 'completed'
+      | 'skipped'
+      | 'failed'
+      | 'timed_out'
+      | 'cancelled';
     modelKey: string;
     content: string | null;
     latencyMs: number | null;
@@ -120,7 +128,8 @@ export interface FusionExecutionRecord {
 export interface FusionEstimateInput {
   prompt: string;
   modelKeys: string[];
-  synthesisModelKey: string;
+  synthesisModelKey?: string;
+  includeSynthesis?: boolean;
   requiredCapabilities?: readonly CapabilityName[];
   concurrency?: number;
   timeoutMs?: number;
@@ -135,6 +144,7 @@ export interface FusionEstimateResult {
   promptSha256: string;
   modelKeys: string[];
   synthesisModelKey: string;
+  includeSynthesis: boolean;
   estimatedRequestCount: number;
   quotaStatus: 'unknown';
   estimatedCostUsd: null;
@@ -148,6 +158,7 @@ export interface FusionExecuteInput {
   explicitOptIn: boolean;
   confirmQuotaConsumption: boolean;
   prompt: string;
+  executionId?: string;
   fusionDepth?: number;
   origin?: string;
 }
@@ -160,6 +171,7 @@ interface StoredEstimate {
   promptSha256: string;
   modelKeys: string[];
   synthesisModelKey: string;
+  includeSynthesis: boolean;
   requiredCapabilities: readonly CapabilityName[];
   concurrency: number;
   timeoutMs: number;
@@ -207,9 +219,7 @@ function extractContentTerms(text: string): Set<string> {
   return new Set(words);
 }
 
-function detectPolarities(
-  text: string
-): Array<{ axis: string; side: string }> {
+function detectPolarities(text: string): Array<{ axis: string; side: string }> {
   const lower = text.toLowerCase();
   const out: Array<{ axis: string; side: string }> = [];
   if (/\byes\b|\bconfirmed\b|\bagree\b/.test(lower)) {
@@ -335,7 +345,9 @@ export function compareFusionResponses(
     const parts = [...numMap.entries()].map(
       ([val, models]) => `${val} (${models.join(', ')})`
     );
-    contradictions.push(`Conflicting numeric conclusions: ${parts.join(' vs ')}`);
+    contradictions.push(
+      `Conflicting numeric conclusions: ${parts.join(' vs ')}`
+    );
   }
 
   for (const r of succeeded) {
@@ -432,8 +444,7 @@ export class LocalFusionStore {
   private readonly rootDir: string;
 
   constructor(baseDir?: string) {
-    this.rootDir =
-      baseDir ?? path.join(resolveDataDirectory(), 'fusion-runs');
+    this.rootDir = baseDir ?? path.join(resolveDataDirectory(), 'fusion-runs');
   }
 
   private userDir(userId: string): { ownerHash: string; dir: string } {
@@ -531,33 +542,64 @@ async function runBoundedConcurrency<T, R>(
       results[idx] = await worker(items[idx]);
     }
   };
-  const workers = Array.from(
-    { length: Math.min(limit, items.length) },
-    () => runWorker()
+  const workers = Array.from({ length: Math.min(limit, items.length) }, () =>
+    runWorker()
   );
   await Promise.all(workers);
   return results;
 }
 
+export type FusionSecretContext = {
+  userId?: string;
+  providerId?: string;
+  modelId?: string;
+};
+
+export type FusionResolveAdapterFn = (
+  providerId: string,
+  userId?: string
+) => ProviderAdapter | null | Promise<ProviderAdapter | null>;
+
+export type FusionResolveSecretFn = (
+  ref?: string,
+  context?: FusionSecretContext
+) => string | undefined | Promise<string | undefined>;
+
+export type FusionSyncCatalogFn = (
+  userId: string | undefined,
+  intelligence: ModelCapabilityIntelligenceService
+) => Promise<void>;
+
 export class FusionOrchestrationService {
   private readonly explicitEnabled?: boolean;
   private readonly intelligence: ModelCapabilityIntelligenceService;
   private readonly router: ExplainableRouter;
-  private readonly resolveAdapter: (providerId: string) => ProviderAdapter | null;
-  private readonly resolveSecret: (ref?: string) => string | undefined;
+  private resolveAdapter: FusionResolveAdapterFn;
+  private resolveSecret: FusionResolveSecretFn;
+  private syncCatalog?: FusionSyncCatalogFn;
+  private hasCredentialChecker?: (
+    providerId: string,
+    userId?: string
+  ) => Promise<boolean>;
   private readonly store: LocalFusionStore;
   private readonly estimates = new Map<string, StoredEstimate>();
   private readonly activeControllers = new Map<
     string,
     { userId: string; controller: AbortController }
   >();
+  private readonly runningRecords = new Map<string, FusionExecutionRecord>();
 
   constructor(options: {
     enabled?: boolean;
     intelligence: ModelCapabilityIntelligenceService;
     router?: ExplainableRouter;
-    resolveAdapter?: (providerId: string) => ProviderAdapter | null;
-    resolveSecret?: (ref?: string) => string | undefined;
+    resolveAdapter?: FusionResolveAdapterFn;
+    resolveSecret?: FusionResolveSecretFn;
+    syncCatalog?: FusionSyncCatalogFn;
+    hasCredentialChecker?: (
+      providerId: string,
+      userId?: string
+    ) => Promise<boolean>;
     store?: LocalFusionStore;
   }) {
     this.explicitEnabled = options.enabled;
@@ -565,7 +607,24 @@ export class FusionOrchestrationService {
     this.router = options.router ?? new ExplainableRouter();
     this.resolveAdapter = options.resolveAdapter ?? (() => null);
     this.resolveSecret = options.resolveSecret ?? (() => undefined);
+    this.syncCatalog = options.syncCatalog;
+    this.hasCredentialChecker = options.hasCredentialChecker;
     this.store = options.store ?? new LocalFusionStore();
+  }
+
+  configureBridge(bridge: {
+    resolveAdapter: FusionResolveAdapterFn;
+    resolveSecret: FusionResolveSecretFn;
+    syncCatalog?: FusionSyncCatalogFn;
+    hasCredentialChecker?: (
+      providerId: string,
+      userId?: string
+    ) => Promise<boolean>;
+  }): void {
+    this.resolveAdapter = bridge.resolveAdapter;
+    this.resolveSecret = bridge.resolveSecret;
+    this.syncCatalog = bridge.syncCatalog;
+    this.hasCredentialChecker = bridge.hasCredentialChecker;
   }
 
   isEnabled(): boolean {
@@ -595,18 +654,32 @@ export class FusionOrchestrationService {
     }
   }
 
+  private isPromiseLike<T>(val: T | Promise<T>): val is Promise<T> {
+    return (
+      Boolean(val) &&
+      typeof val === 'object' &&
+      typeof (val as Promise<T>).then === 'function'
+    );
+  }
+
   getAvailability(nowMs = Date.now()) {
     const models = this.intelligence
       .listRecords()
       .filter(r => r.availability !== 'unavailable')
-      .map(r => ({
-        key: r.key,
-        providerId: r.providerId,
-        modelId: r.modelId,
-        inCooldown: this.router.isInCooldown(r.key, nowMs),
-        hasAdapter: Boolean(this.resolveAdapter(r.providerId)),
-        verificationStatus: r.verificationStatus,
-      }));
+      .map(r => {
+        const adapterResult = this.resolveAdapter(r.providerId);
+        const hasAdapter = this.isPromiseLike(adapterResult)
+          ? true
+          : Boolean(adapterResult);
+        return {
+          key: r.key,
+          providerId: r.providerId,
+          modelId: r.modelId,
+          inCooldown: this.router.isInCooldown(r.key, nowMs),
+          hasAdapter,
+          verificationStatus: r.verificationStatus,
+        };
+      });
     return {
       enabled: this.isEnabled(),
       requiresExplicitOptIn: true as const,
@@ -618,13 +691,59 @@ export class FusionOrchestrationService {
     };
   }
 
-  estimate(
+  async syncAndGetAvailability(userId: string, nowMs = Date.now()) {
+    if (this.syncCatalog) {
+      await this.syncCatalog(userId, this.intelligence);
+    }
+    const records = this.intelligence
+      .listRecords()
+      .filter(r => r.availability !== 'unavailable');
+    const adapterCache = new Map<string, boolean>();
+    const credentialCache = new Map<string, boolean>();
+    const models = [];
+    for (const r of records) {
+      if (!adapterCache.has(r.providerId)) {
+        const adapter = await this.resolveAdapter(r.providerId, userId);
+        adapterCache.set(r.providerId, Boolean(adapter));
+      }
+      if (!credentialCache.has(r.providerId)) {
+        const hasCred = this.hasCredentialChecker
+          ? await this.hasCredentialChecker(r.providerId, userId)
+          : Boolean(
+              await this.resolveSecret(undefined, {
+                userId,
+                providerId: r.providerId,
+              })
+            );
+        credentialCache.set(r.providerId, hasCred);
+      }
+      models.push({
+        key: r.key,
+        providerId: r.providerId,
+        modelId: r.modelId,
+        inCooldown: this.router.isInCooldown(r.key, nowMs),
+        hasAdapter: adapterCache.get(r.providerId) ?? false,
+        hasCredential: credentialCache.get(r.providerId) ?? false,
+        verificationStatus: r.verificationStatus,
+      });
+    }
+    return {
+      enabled: this.isEnabled(),
+      requiresExplicitOptIn: true as const,
+      automaticRoutingEnabled: false as const,
+      limits: FUSION_LIMITS,
+      quotaWarning: FUSION_QUOTA_WARNING,
+      quotaStatus: 'unknown' as const,
+      models,
+    };
+  }
+
+  private validateAndStoreEstimate(
     userId: string,
     input: FusionEstimateInput,
-    nowMs = Date.now()
+    nowMs: number,
+    adapterAvailability: Map<string, boolean>
   ): FusionEstimateResult {
-    this.assertEnabled();
-    this.assertNoRecursion(input.fusionDepth, input.origin);
     const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
     if (!prompt || prompt.length > FUSION_LIMITS.maxPromptChars) {
       throw new FusionError(
@@ -646,16 +765,23 @@ export class FusionOrchestrationService {
         `Select between ${FUSION_LIMITS.minModels} and ${FUSION_LIMITS.maxModels} distinct models.`
       );
     }
-    const synthesisKey = input.synthesisModelKey?.trim();
-    if (!synthesisKey) {
+    const rawSynthKey = input.synthesisModelKey?.trim() ?? '';
+    const includeSynthesis =
+      input.includeSynthesis === false
+        ? false
+        : Boolean(rawSynthKey) || input.includeSynthesis === true;
+    const synthesisKey = includeSynthesis ? rawSynthKey : '';
+    if (includeSynthesis && !synthesisKey) {
       throw new FusionError(
         'MISSING_SYNTHESIS_MODEL',
         400,
-        'synthesisModelKey is required.'
+        'synthesisModelKey is required when synthesis is enabled.'
       );
     }
     const requiredCaps = input.requiredCapabilities ?? ['text'];
-    const allKeysToCheck = [...new Set([...uniqueKeys, synthesisKey])];
+    const allKeysToCheck = synthesisKey
+      ? [...new Set([...uniqueKeys, synthesisKey])]
+      : uniqueKeys;
     for (const key of allKeysToCheck) {
       const rec = this.intelligence.getByKey(key);
       if (!rec) {
@@ -689,7 +815,7 @@ export class FusionOrchestrationService {
           `Model "${key}" lacks confirmed capability support: ${unconfirmed.join(', ')}.`
         );
       }
-      if (!this.resolveAdapter(rec.providerId)) {
+      if (!adapterAvailability.get(rec.providerId)) {
         throw new FusionError(
           'ADAPTER_UNAVAILABLE',
           400,
@@ -698,8 +824,12 @@ export class FusionOrchestrationService {
       }
     }
 
+    const defaultConc = Math.min(
+      Math.max(uniqueKeys.length, FUSION_LIMITS.defaultConcurrency),
+      FUSION_LIMITS.maxConcurrency
+    );
     const concurrency = clampInt(
-      input.concurrency ?? FUSION_LIMITS.defaultConcurrency,
+      input.concurrency ?? defaultConc,
       1,
       FUSION_LIMITS.maxConcurrency
     );
@@ -724,12 +854,16 @@ export class FusionOrchestrationService {
       promptSha256,
       modelKeys: uniqueKeys,
       synthesisModelKey: synthesisKey,
+      includeSynthesis,
       requiredCapabilities: requiredCaps,
       concurrency,
       timeoutMs,
       expiresAtMs,
       consumed: false,
     });
+
+    const estimatedRequestCount =
+      uniqueKeys.length + (includeSynthesis ? 1 : 0);
 
     return {
       estimateId,
@@ -738,7 +872,8 @@ export class FusionOrchestrationService {
       promptSha256,
       modelKeys: uniqueKeys,
       synthesisModelKey: synthesisKey,
-      estimatedRequestCount: uniqueKeys.length + 1,
+      includeSynthesis,
+      estimatedRequestCount,
       quotaStatus: 'unknown',
       estimatedCostUsd: null,
       quotaWarning: FUSION_QUOTA_WARNING,
@@ -746,7 +881,74 @@ export class FusionOrchestrationService {
     };
   }
 
+  estimate(
+    userId: string,
+    input: FusionEstimateInput,
+    nowMs = Date.now()
+  ): FusionEstimateResult {
+    this.assertEnabled();
+    this.assertNoRecursion(input.fusionDepth, input.origin);
+    const uniqueKeys = [
+      ...new Set((input.modelKeys ?? []).map(k => k.trim()).filter(Boolean)),
+    ];
+    const synthKey = input.synthesisModelKey?.trim() ?? '';
+    const allKeys = synthKey
+      ? [...new Set([...uniqueKeys, synthKey])]
+      : uniqueKeys;
+    const adapterAvailability = new Map<string, boolean>();
+    for (const key of allKeys) {
+      const rec = this.intelligence.getByKey(key);
+      if (rec && !adapterAvailability.has(rec.providerId)) {
+        const res = this.resolveAdapter(rec.providerId, userId);
+        adapterAvailability.set(
+          rec.providerId,
+          this.isPromiseLike(res) ? true : Boolean(res)
+        );
+      }
+    }
+    return this.validateAndStoreEstimate(
+      userId,
+      input,
+      nowMs,
+      adapterAvailability
+    );
+  }
+
+  async estimateForUser(
+    userId: string,
+    input: FusionEstimateInput,
+    nowMs = Date.now()
+  ): Promise<FusionEstimateResult> {
+    this.assertEnabled();
+    this.assertNoRecursion(input.fusionDepth, input.origin);
+    if (this.syncCatalog) {
+      await this.syncCatalog(userId, this.intelligence);
+    }
+    const uniqueKeys = [
+      ...new Set((input.modelKeys ?? []).map(k => k.trim()).filter(Boolean)),
+    ];
+    const synthKey = input.synthesisModelKey?.trim() ?? '';
+    const allKeys = synthKey
+      ? [...new Set([...uniqueKeys, synthKey])]
+      : uniqueKeys;
+    const adapterAvailability = new Map<string, boolean>();
+    for (const key of allKeys) {
+      const rec = this.intelligence.getByKey(key);
+      if (rec && !adapterAvailability.has(rec.providerId)) {
+        const adapter = await this.resolveAdapter(rec.providerId, userId);
+        adapterAvailability.set(rec.providerId, Boolean(adapter));
+      }
+    }
+    return this.validateAndStoreEstimate(
+      userId,
+      input,
+      nowMs,
+      adapterAvailability
+    );
+  }
+
   private async invokeSingleModel(
+    userId: string,
     modelKey: string,
     messages: NormalizedChatMessage[],
     timeoutMs: number,
@@ -757,8 +959,19 @@ export class FusionOrchestrationService {
     latencyMs: number;
     error?: string;
   }> {
+    if (parentSignal.aborted) {
+      return {
+        status: 'cancelled',
+        content: '',
+        latencyMs: 0,
+        error: 'Cancelled by user or parent abort signal.',
+      };
+    }
+
     const rec = this.intelligence.getByKey(modelKey);
-    const adapter = rec ? this.resolveAdapter(rec.providerId) : null;
+    const adapter = rec
+      ? await this.resolveAdapter(rec.providerId, userId)
+      : null;
     if (!rec || !adapter) {
       return {
         status: 'failed',
@@ -767,6 +980,12 @@ export class FusionOrchestrationService {
         error: `Adapter unavailable for ${modelKey}`,
       };
     }
+
+    const resolvedSecret = await this.resolveSecret(undefined, {
+      userId,
+      providerId: rec.providerId,
+      modelId: rec.modelId,
+    });
 
     const callController = new AbortController();
     let timedOut = false;
@@ -778,6 +997,16 @@ export class FusionOrchestrationService {
     }, timeoutMs);
     const started = Date.now();
 
+    const syncSecretResolver = (ref?: string): string | undefined => {
+      if (resolvedSecret !== undefined) return resolvedSecret;
+      const fallback = this.resolveSecret(ref, {
+        userId,
+        providerId: rec.providerId,
+        modelId: rec.modelId,
+      });
+      return this.isPromiseLike(fallback) ? undefined : fallback;
+    };
+
     try {
       const response = await adapter.chat(
         {
@@ -788,8 +1017,16 @@ export class FusionOrchestrationService {
           timeoutMs,
           signal: callController.signal,
         },
-        this.resolveSecret
+        syncSecretResolver
       );
+      if (parentSignal.aborted) {
+        return {
+          status: 'cancelled',
+          content: '',
+          latencyMs: Math.max(0, Date.now() - started),
+          error: 'Cancelled by user or parent abort signal.',
+        };
+      }
       return {
         status: 'succeeded',
         content: response.content,
@@ -828,11 +1065,18 @@ export class FusionOrchestrationService {
     }
   }
 
-  async execute(
+  private prepareExecution(
     userId: string,
     input: FusionExecuteInput,
     nowMs = Date.now()
-  ): Promise<FusionExecutionRecord> {
+  ): {
+    executionId: string;
+    prompt: string;
+    estimate: StoredEstimate;
+    createdAt: string;
+    controller: AbortController;
+    initialRecord: FusionExecutionRecord;
+  } {
     this.assertEnabled();
     this.assertNoRecursion(input.fusionDepth, input.origin);
     if (
@@ -889,7 +1133,10 @@ export class FusionOrchestrationService {
         'Prompt does not match the estimated promptSha256.'
       );
     }
-    for (const key of [...estimate.modelKeys, estimate.synthesisModelKey]) {
+    for (const key of [
+      ...estimate.modelKeys,
+      ...(estimate.synthesisModelKey ? [estimate.synthesisModelKey] : []),
+    ]) {
       if (this.router.isInCooldown(key, nowMs)) {
         throw new FusionError(
           'MODEL_IN_COOLDOWN',
@@ -899,11 +1146,69 @@ export class FusionOrchestrationService {
       }
     }
 
+    const executionId = input.executionId?.trim()
+      ? assertSafeExecutionId(input.executionId)
+      : `fus-run-${randomUUID()}`;
     estimate.consumed = true;
-    const executionId = `fus-run-${randomUUID()}`;
     const createdAt = new Date().toISOString();
     const controller = new AbortController();
     this.activeControllers.set(executionId, { userId, controller });
+
+    const initialRecord: FusionExecutionRecord = {
+      schemaVersion: 1,
+      executionId,
+      ownerHash: estimate.ownerHash,
+      status: 'running',
+      createdAt,
+      finishedAt: createdAt,
+      promptSha256: estimate.promptSha256,
+      modelKeys: estimate.modelKeys,
+      synthesisModelKey: estimate.synthesisModelKey,
+      includeSynthesis: estimate.includeSynthesis,
+      estimatedRequestCount:
+        estimate.modelKeys.length + (estimate.includeSynthesis ? 1 : 0),
+      actualRequestCount: 0,
+      quotaStatus: 'unknown',
+      estimatedCostUsd: null,
+      proposerResponses: [],
+      comparison: {
+        agreements: [],
+        contradictions: [],
+        omissions: [],
+        uncertaintySignals: [],
+        consensusReached: false,
+        consensusSummary: 'Execution in progress...',
+      },
+      synthesis: {
+        status: estimate.includeSynthesis ? 'pending' : 'skipped',
+        modelKey: estimate.synthesisModelKey,
+        content: null,
+        latencyMs: null,
+      },
+    };
+    this.runningRecords.set(executionId, initialRecord);
+
+    return {
+      executionId,
+      prompt,
+      estimate,
+      createdAt,
+      controller,
+      initialRecord,
+    };
+  }
+
+  private async runExecutionPipeline(
+    userId: string,
+    ctx: {
+      executionId: string;
+      prompt: string;
+      estimate: StoredEstimate;
+      createdAt: string;
+      controller: AbortController;
+    }
+  ): Promise<FusionExecutionRecord> {
+    const { executionId, prompt, estimate, createdAt, controller } = ctx;
     let actualRequestCount = 0;
 
     try {
@@ -912,14 +1217,26 @@ export class FusionOrchestrationService {
         estimate.concurrency,
         async (modelKey): Promise<FusionProposerResponse> => {
           const rec = this.intelligence.getByKey(modelKey);
+          if (controller.signal.aborted) {
+            return {
+              modelKey,
+              providerId: rec?.providerId ?? 'unknown',
+              modelId: rec?.modelId ?? modelKey,
+              status: 'cancelled',
+              content: '',
+              latencyMs: 0,
+              error: 'Cancelled before dispatch.',
+            };
+          }
           actualRequestCount += 1;
           const res = await this.invokeSingleModel(
+            userId,
             modelKey,
             [{ role: 'user', content: prompt }],
             estimate.timeoutMs,
             controller.signal
           );
-          return {
+          const item: FusionProposerResponse = {
             modelKey,
             providerId: rec?.providerId ?? 'unknown',
             modelId: rec?.modelId ?? modelKey,
@@ -928,6 +1245,12 @@ export class FusionOrchestrationService {
             latencyMs: res.latencyMs,
             ...(res.error ? { error: res.error } : {}),
           };
+          const live = this.runningRecords.get(executionId);
+          if (live) {
+            live.proposerResponses = [...live.proposerResponses, item];
+            live.actualRequestCount = actualRequestCount;
+          }
+          return item;
         }
       );
 
@@ -946,6 +1269,13 @@ export class FusionOrchestrationService {
       if (controller.signal.aborted) {
         status = 'cancelled';
         synthesis.status = 'cancelled';
+      } else if (!estimate.includeSynthesis || !estimate.synthesisModelKey) {
+        status =
+          succeededCount >= 2
+            ? 'completed'
+            : succeededCount === 0
+              ? 'failed'
+              : 'insufficient_responses';
       } else if (succeededCount < 2) {
         status = succeededCount === 0 ? 'failed' : 'insufficient_responses';
       } else {
@@ -953,6 +1283,7 @@ export class FusionOrchestrationService {
           buildUntrustedSynthesisPrompt(prompt, proposerResponses, comparison);
         actualRequestCount += 1;
         const synthRes = await this.invokeSingleModel(
+          userId,
           estimate.synthesisModelKey,
           [
             { role: 'system', content: systemInstruction },
@@ -1000,7 +1331,9 @@ export class FusionOrchestrationService {
         promptSha256: estimate.promptSha256,
         modelKeys: estimate.modelKeys,
         synthesisModelKey: estimate.synthesisModelKey,
-        estimatedRequestCount: estimate.modelKeys.length + 1,
+        includeSynthesis: estimate.includeSynthesis,
+        estimatedRequestCount:
+          estimate.modelKeys.length + (estimate.includeSynthesis ? 1 : 0),
         actualRequestCount,
         quotaStatus: 'unknown',
         estimatedCostUsd: null,
@@ -1011,29 +1344,94 @@ export class FusionOrchestrationService {
       return await this.store.save(userId, record);
     } finally {
       this.activeControllers.delete(executionId);
+      this.runningRecords.delete(executionId);
     }
   }
 
+  async execute(
+    userId: string,
+    input: FusionExecuteInput,
+    nowMs = Date.now()
+  ): Promise<FusionExecutionRecord> {
+    if (this.syncCatalog) {
+      await this.syncCatalog(userId, this.intelligence);
+    }
+    const ctx = this.prepareExecution(userId, input, nowMs);
+    return this.runExecutionPipeline(userId, ctx);
+  }
+
+  async startExecution(
+    userId: string,
+    input: FusionExecuteInput,
+    nowMs = Date.now()
+  ): Promise<FusionExecutionRecord> {
+    if (this.syncCatalog) {
+      await this.syncCatalog(userId, this.intelligence);
+    }
+    const ctx = this.prepareExecution(userId, input, nowMs);
+    const savedInitial = await this.store.save(userId, ctx.initialRecord);
+    void this.runExecutionPipeline(userId, ctx).catch(async err => {
+      try {
+        await this.store.save(userId, {
+          ...ctx.initialRecord,
+          status: ctx.controller.signal.aborted ? 'cancelled' : 'failed',
+          finishedAt: new Date().toISOString(),
+          synthesis: {
+            ...ctx.initialRecord.synthesis,
+            status: 'failed',
+            error: err instanceof Error ? err.message : String(err),
+          },
+        });
+      } catch {
+        // ignore persistence fallback errors in background task
+      }
+    });
+    return savedInitial;
+  }
+
   async listExecutions(userId: string): Promise<FusionExecutionRecord[]> {
-    return this.store.list(userId);
+    const stored = await this.store.list(userId);
+    const ownerHash = sha256Digest(userId).slice(0, 24);
+    const byId = new Map<string, FusionExecutionRecord>(
+      stored.map(item => [item.executionId, item])
+    );
+    for (const [id, running] of this.runningRecords.entries()) {
+      const controllerEntry = this.activeControllers.get(id);
+      if (
+        controllerEntry?.userId === userId &&
+        running.ownerHash === ownerHash
+      ) {
+        byId.set(id, { ...running });
+      }
+    }
+    return [...byId.values()].sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    );
   }
 
   async getExecution(
     userId: string,
     executionId: string
   ): Promise<FusionExecutionRecord | null> {
+    const active = this.activeControllers.get(executionId);
+    const running = this.runningRecords.get(executionId);
+    if (active && running && active.userId === userId) {
+      return { ...running };
+    }
     return this.store.get(userId, executionId);
   }
 
-  cancelExecution(
-    userId: string,
-    executionId: string
-  ): { cancelled: boolean } {
+  cancelExecution(userId: string, executionId: string): { cancelled: boolean } {
     const active = this.activeControllers.get(executionId);
     if (!active || active.userId !== userId) {
       return { cancelled: false };
     }
     active.controller.abort();
+    const running = this.runningRecords.get(executionId);
+    if (running) {
+      running.status = 'cancelled';
+      running.finishedAt = new Date().toISOString();
+    }
     return { cancelled: true };
   }
 }

@@ -17,6 +17,8 @@
 
 import type { ChatMessage, ChatSession, Plugin } from '../../types/index.js';
 import { resolvePluginApiConfig } from '../../utils/pluginValidation.js';
+import { hasUnresolvedAccountId } from '../../utils/cloudflareWorkersAi.js';
+import { sanitizeCustomHeaders } from './ssrfGuard.js';
 import {
   createNvidiaAdapter,
   GeminiNativeAdapter,
@@ -75,18 +77,26 @@ function isLoopbackOrPrivateAllowedHost(endpointUrl: string): {
 }
 
 function buildAuthConfig(plugin: Plugin): ProviderAuthConfig {
-  const headerName = plugin.auth?.header || 'Authorization';
+  const headerName = plugin.auth?.header?.trim() || '';
+  const keyEnv = plugin.auth?.key_env?.trim() || '';
+  if (!headerName && !keyEnv) {
+    return { mode: 'none' };
+  }
+  const resolvedHeader = headerName || 'Authorization';
   const prefix = plugin.auth?.prefix ?? 'Bearer ';
-  if (headerName.toLowerCase() === 'authorization' && /^bearer/i.test(prefix)) {
+  if (
+    resolvedHeader.toLowerCase() === 'authorization' &&
+    /^bearer/i.test(prefix)
+  ) {
     return {
       mode: 'bearer',
-      secretRef: plugin.auth?.key_env || plugin.id,
+      secretRef: keyEnv || plugin.id,
     };
   }
   return {
     mode: 'header',
-    headerName,
-    secretRef: plugin.auth?.key_env || plugin.id,
+    headerName: resolvedHeader,
+    secretRef: keyEnv || plugin.id,
   };
 }
 
@@ -94,8 +104,29 @@ export function resolveGatewayAdapterForPlugin(
   plugin: Plugin,
   variables: PluginVariablesRecord = {}
 ): ProviderAdapter | null {
+  const hasEndpoint =
+    typeof plugin?.endpoint === 'string' && plugin.endpoint.trim().length > 0;
+  const hasBaseOrOverride =
+    (typeof plugin?.base_url === 'string' &&
+      plugin.base_url.trim().length > 0) ||
+    (typeof variables.endpoint === 'string' &&
+      variables.endpoint.trim().length > 0) ||
+    (typeof variables.api_url === 'string' &&
+      variables.api_url.trim().length > 0) ||
+    (typeof variables.base_url === 'string' &&
+      variables.base_url.trim().length > 0);
+  if (!hasEndpoint && !hasBaseOrOverride) {
+    return null;
+  }
+
   const resolved = resolvePluginApiConfig(plugin, variables);
   const endpoint = resolved.endpoint || plugin.endpoint;
+  if (hasUnresolvedAccountId(endpoint)) {
+    return null;
+  }
+  const customHeaders = plugin.custom_headers
+    ? sanitizeCustomHeaders(plugin.custom_headers)
+    : undefined;
 
   // Exclude OAuth/Codex and native Anthropic/Responses paths so upstream handles them
   if (
@@ -122,6 +153,7 @@ export function resolveGatewayAdapterForPlugin(
         headerName: plugin.auth?.header || 'x-goog-api-key',
         secretRef: plugin.auth?.key_env || 'GEMINI_API_KEY',
       },
+      ...(customHeaders ? { customHeaders } : {}),
       ...hostPolicy,
     });
   }
@@ -133,6 +165,7 @@ export function resolveGatewayAdapterForPlugin(
       name: plugin.name,
       baseUrl,
       auth: buildAuthConfig(plugin),
+      ...(customHeaders ? { customHeaders } : {}),
       ...hostPolicy,
     });
   }
@@ -149,6 +182,7 @@ export function resolveGatewayAdapterForPlugin(
       baseUrl,
       chatPath: endpoint.endsWith(chatPath) ? chatPath : '',
       auth: buildAuthConfig(plugin),
+      ...(customHeaders ? { customHeaders } : {}),
       ...hostPolicy,
     });
   }
@@ -242,6 +276,9 @@ export type TryExecuteGatewayChatResult =
 export async function tryExecuteGatewayChat(
   input: TryExecuteGatewayChatInput
 ): Promise<TryExecuteGatewayChatResult> {
+  if (!input.plugin?.endpoint && !input.plugin?.base_url) {
+    return { handled: false };
+  }
   const ctx = await input.deps.getGatewayPluginContext(
     input.plugin,
     input.userId
@@ -279,7 +316,9 @@ export async function tryExecuteGatewayChat(
         ? input.options.temperature
         : undefined,
     topP:
-      typeof input.options?.top_p === 'number' ? input.options.top_p : undefined,
+      typeof input.options?.top_p === 'number'
+        ? input.options.top_p
+        : undefined,
     maxTokens:
       typeof input.options?.max_tokens === 'number'
         ? input.options.max_tokens

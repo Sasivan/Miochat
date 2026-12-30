@@ -1,0 +1,60 @@
+{
+  "id": "zhipu",
+  "name": "Zhipu AI (Z.AI / BigModel)",
+  "type": "completion",
+  "endpoint": "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+  "auth": {
+    "header": "Authorization",
+    "prefix": "Bearer ",
+    "key_env": "ZHIPU_API_KEY"
+  },
+  "model_map": [
+    "glm-4.5-flash",
+    "glm-4-flash",
+    "glm-4.5",
+    "glm-z1-flash"
+  ],
+  "variables": [
+    {
+      "name": "endpoint",
+      "type": "string",
+      "label": "API Endpoint",
+      "description": "Regional endpoint URL (e.g., https://open.bigmodel.cn/api/paas/v4/chat/completions or Z.AI international endpoint).",
+      "default": "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+    },
+    {
+      "name": "temperature",
+      "type": "number",
+      "label": "Temperature",
+      "description": "Controls randomness.",
+      "default": 0.7,
+      "min": 0,
+      "max": 1
+    },
+    {
+      "name": "max_tokens",
+      "type": "number",
+      "label": "Max Tokens",
+      "description": "Maximum number of tokens to generate in the response.",
+      "default": 4096,
+      "min": 1,
+      "max": 98304
+    },
+    {
+      "name": "top_p",
+      "type": "number",
+      "label": "Top P",
+      "description": "Nucleus sampling threshold.",
+      "default": 0.95,
+      "min": 0,
+      "max": 1
+    },
+    {
+      "name": "stream",
+      "type": "boolean",
+      "label": "Stream Response",
+      "description": "Stream the response token by token.",
+      "default": true
+    }
+  ]
+}

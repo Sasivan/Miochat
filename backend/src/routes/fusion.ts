@@ -17,17 +17,17 @@
 
 import express from 'express';
 import rateLimit from '../middleware/sharedRateLimit.js';
-import {
-  authenticate,
-  type AuthenticatedRequest,
-} from '../middleware/auth.js';
+import { authenticate, type AuthenticatedRequest } from '../middleware/auth.js';
 import {
   defaultFusionService,
   FusionError,
   type CapabilityName,
 } from '../services/gateway/index.js';
+import { attachDefaultFusionBridge } from '../services/gateway/fusionBridge.js';
 import { getErrorMessage } from '../types/index.js';
 import { createLogger } from '../utils/logger.js';
+
+attachDefaultFusionBridge(defaultFusionService);
 
 const logger = createLogger('routes:fusion');
 const router = express.Router();
@@ -53,6 +53,37 @@ const actorId = (req: AuthenticatedRequest): string => {
 const param = (value: string | string[]): string =>
   Array.isArray(value) ? value[0] : value;
 
+const parseExecutePayload = (req: AuthenticatedRequest) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const headerDepth = Number(req.headers['x-fusion-depth'] ?? 0);
+  const headerOrigin =
+    typeof req.headers['x-fusion-origin'] === 'string'
+      ? req.headers['x-fusion-origin']
+      : undefined;
+  return {
+    estimateId: typeof body.estimateId === 'string' ? body.estimateId : '',
+    confirmationToken:
+      typeof body.confirmationToken === 'string' ? body.confirmationToken : '',
+    explicitOptIn: body.explicitOptIn === true,
+    confirmQuotaConsumption: body.confirmQuotaConsumption === true,
+    prompt: typeof body.prompt === 'string' ? body.prompt : '',
+    executionId:
+      typeof body.executionId === 'string' && body.executionId.trim()
+        ? body.executionId.trim()
+        : undefined,
+    fusionDepth:
+      typeof body.fusionDepth === 'number'
+        ? Math.max(
+            body.fusionDepth,
+            Number.isFinite(headerDepth) ? headerDepth : 0
+          )
+        : Number.isFinite(headerDepth)
+          ? headerDepth
+          : 0,
+    origin: typeof body.origin === 'string' ? body.origin : headerOrigin,
+  };
+};
+
 const handleFusionError = (
   res: express.Response,
   error: unknown,
@@ -73,14 +104,18 @@ const handleFusionError = (
   });
 };
 
-router.get('/availability', (_req, res) => {
-  res.json({
-    success: true,
-    data: defaultFusionService.getAvailability(),
-  });
+router.get('/availability', async (req: AuthenticatedRequest, res) => {
+  try {
+    const data = await defaultFusionService.syncAndGetAvailability(
+      actorId(req)
+    );
+    res.json({ success: true, data });
+  } catch (error) {
+    handleFusionError(res, error, 'Failed to check Fusion availability');
+  }
 });
 
-router.post('/estimate', (req: AuthenticatedRequest, res) => {
+router.post('/estimate', async (req: AuthenticatedRequest, res) => {
   try {
     const userId = actorId(req);
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -89,7 +124,7 @@ router.post('/estimate', (req: AuthenticatedRequest, res) => {
       typeof req.headers['x-fusion-origin'] === 'string'
         ? req.headers['x-fusion-origin']
         : undefined;
-    const estimate = defaultFusionService.estimate(userId, {
+    const estimate = await defaultFusionService.estimateForUser(userId, {
       prompt: typeof body.prompt === 'string' ? body.prompt : '',
       modelKeys: Array.isArray(body.modelKeys)
         ? body.modelKeys.filter((k): k is string => typeof k === 'string')
@@ -98,6 +133,10 @@ router.post('/estimate', (req: AuthenticatedRequest, res) => {
         typeof body.synthesisModelKey === 'string'
           ? body.synthesisModelKey
           : '',
+      includeSynthesis:
+        typeof body.includeSynthesis === 'boolean'
+          ? body.includeSynthesis
+          : undefined,
       requiredCapabilities: Array.isArray(body.requiredCapabilities)
         ? body.requiredCapabilities.filter(
             (c): c is CapabilityName => typeof c === 'string'
@@ -124,35 +163,26 @@ router.post('/estimate', (req: AuthenticatedRequest, res) => {
   }
 });
 
+router.post('/executions/start', async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = actorId(req);
+    const record = await defaultFusionService.startExecution(
+      userId,
+      parseExecutePayload(req)
+    );
+    res.status(202).json({ success: true, data: record });
+  } catch (error) {
+    handleFusionError(res, error, 'Failed to start Fusion execution');
+  }
+});
+
 router.post('/execute', async (req: AuthenticatedRequest, res) => {
   try {
     const userId = actorId(req);
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    const headerDepth = Number(req.headers['x-fusion-depth'] ?? 0);
-    const headerOrigin =
-      typeof req.headers['x-fusion-origin'] === 'string'
-        ? req.headers['x-fusion-origin']
-        : undefined;
-    const record = await defaultFusionService.execute(userId, {
-      estimateId: typeof body.estimateId === 'string' ? body.estimateId : '',
-      confirmationToken:
-        typeof body.confirmationToken === 'string'
-          ? body.confirmationToken
-          : '',
-      explicitOptIn: body.explicitOptIn === true,
-      confirmQuotaConsumption: body.confirmQuotaConsumption === true,
-      prompt: typeof body.prompt === 'string' ? body.prompt : '',
-      fusionDepth:
-        typeof body.fusionDepth === 'number'
-          ? Math.max(
-              body.fusionDepth,
-              Number.isFinite(headerDepth) ? headerDepth : 0
-            )
-          : Number.isFinite(headerDepth)
-            ? headerDepth
-            : 0,
-      origin: typeof body.origin === 'string' ? body.origin : headerOrigin,
-    });
+    const record = await defaultFusionService.execute(
+      userId,
+      parseExecutePayload(req)
+    );
     res.status(201).json({ success: true, data: record });
   } catch (error) {
     handleFusionError(res, error, 'Failed to execute Fusion request');
@@ -190,16 +220,19 @@ router.get(
   }
 );
 
-router.post('/executions/:executionId/cancel', (req: AuthenticatedRequest, res) => {
-  try {
-    const result = defaultFusionService.cancelExecution(
-      actorId(req),
-      param(req.params.executionId)
-    );
-    res.json({ success: true, data: result });
-  } catch (error) {
-    handleFusionError(res, error, 'Failed to cancel Fusion execution');
+router.post(
+  '/executions/:executionId/cancel',
+  (req: AuthenticatedRequest, res) => {
+    try {
+      const result = defaultFusionService.cancelExecution(
+        actorId(req),
+        param(req.params.executionId)
+      );
+      res.json({ success: true, data: result });
+    } catch (error) {
+      handleFusionError(res, error, 'Failed to cancel Fusion execution');
+    }
   }
-});
+);
 
 export default router;

@@ -90,7 +90,7 @@ export const MAX_ICS_IMPORT_EVENTS = 1_000;
 export class ResourcePolicyError extends Error {
   constructor(
     message: string,
-    readonly statusCode: 400 | 404 | 409
+    readonly statusCode: 400 | 403 | 404 | 409
   ) {
     super(message);
     this.name = 'ResourcePolicyError';

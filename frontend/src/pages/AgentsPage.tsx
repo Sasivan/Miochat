@@ -68,9 +68,9 @@ export const AgentsPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>(
-    'all'
-  );
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'enabled' | 'disabled'
+  >('all');
   const [permissionFilter, setPermissionFilter] = useState<
     'all' | AgentPermissionMode
   >('all');
@@ -325,7 +325,11 @@ export const AgentsPage: React.FC = () => {
           {filteredAgents.length === 0 ? (
             <EmptyState
               icon={Bot}
-              title={agents.length === 0 ? 'No custom agents yet' : 'No matching agents'}
+              title={
+                agents.length === 0
+                  ? 'No custom agents yet'
+                  : 'No matching agents'
+              }
               description={
                 agents.length === 0
                   ? 'Create your first agent to combine instructions, permitted tools, and skills.'
@@ -379,7 +383,8 @@ export const AgentsPage: React.FC = () => {
                         {agent.model || 'Default model'}
                       </span>
                       <span className='rounded-md border border-line px-2 py-0.5'>
-                        {agent.allowedTools.length} tools · {agent.skillIds.length} skills
+                        {agent.allowedTools.length} tools ·{' '}
+                        {agent.skillIds.length} skills
                       </span>
                       <span className='rounded-md border border-line px-2 py-0.5'>
                         max {agent.maxSteps} steps
@@ -466,7 +471,9 @@ export const AgentsPage: React.FC = () => {
                       </span>
                     )}
                   </div>
-                  <p className='truncate text-xs text-ink-muted'>{run.prompt}</p>
+                  <p className='truncate text-xs text-ink-muted'>
+                    {run.prompt}
+                  </p>
                 </div>
                 <div className='flex shrink-0 items-center gap-2'>
                   <span className='text-[11px] text-ink-muted'>
@@ -477,7 +484,9 @@ export const AgentsPage: React.FC = () => {
                       type='button'
                       size='sm'
                       variant='outline'
-                      onClick={() => setRunDrawerState({ agent: ownerAgent, run })}
+                      onClick={() =>
+                        setRunDrawerState({ agent: ownerAgent, run })
+                      }
                     >
                       Inspect
                     </Button>
@@ -497,7 +506,9 @@ export const AgentsPage: React.FC = () => {
             setAgents(prev => {
               const exists = prev.some(item => item.id === savedAgent.id);
               return exists
-                ? prev.map(item => (item.id === savedAgent.id ? savedAgent : item))
+                ? prev.map(item =>
+                    item.id === savedAgent.id ? savedAgent : item
+                  )
                 : [savedAgent, ...prev];
             });
             setModalOpen(false);

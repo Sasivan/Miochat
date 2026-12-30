@@ -28,17 +28,26 @@ export const BUNDLED_PLUGIN_DEFINITION_FINGERPRINTS: Readonly<
   anthropic: '5566ff9e8cebca61bb6598381eb2eddd7b8bb475883044de728f4666668f1aa5',
   baseten: 'bc52bbf52e16bf41919c8f8c73023aa718e68e4feda865a45170c19fe0a91673',
   bedrock: 'e5668eaeeb546530005829619cbfcec7e348f9d9ed3c872adf20fdcc12cb9b7d',
+  cerebras: '4d483ca082b494ec1802db8c1582f9ded3a77f7112261609345f1183eb59cac1',
+  'cloudflare-workers-ai':
+    '2e20badb079ab12eeee27d70af485dc42338902bc1d56225da89138374d6f9e1',
   'codex-oauth':
     'beede660c75989bf4d3de147d84df507358e5f7543bd89d760047ffcb27c599c',
+  cohere: 'ceb3708b31ab6b0c924c31a75ffe0a6a692d6728da7b453d74c97cba453b2b36',
   comfyui: 'eaefe81897b58bffdf92bae8f0d0b675a062af276d5379e43147d6a0adaf0f47',
+  dashscope: '60c4f0b6287952a00b57948d13c13801736445fa44483f8947a8d959a5adf03d',
+  deepinfra: '856a9070848008a4b719d9990951c3311c30c447f8be7231c3b2b219bb578e94',
   deepseek: '03e4cdf4e40244029ee2866f04701c987da23e22e27eef018eaf8a0cddcee030',
   elevenlabs:
     'dcaf36dc7c0674b86ffe5a64fad20d9c86c8be35de51bc50d1d1f30a8d80a62e',
+  fireworks: '647e3bf8fba0f2d3cc398412925d2078d4da243b2f6ab641bb70304079b2a457',
   gemini: 'b748b6c18d23c9f779ac4cd9df969bac251b7a1a1c7e1a3d895dc7eba21990da',
-  github: '482f22da003d73fe0d6684572dc2d959b46d7f8dbecf0f92205c2b4ef2f03817',
+  github: '3b419af8bbe8a7a4fc4e416df3db071afaf247cc0e853da37f4befa3677b1490',
   groq: '2ba1996558f2dd646de0a360a1a57ece110c2fa46c48769831b4051bd4c1265e',
   huggingface:
     '06e65d37b7724c183df32bec7be8f29dc3ce66c94cd77ccb65c8d90d0b815ea2',
+  hyperbolic:
+    '714de88895750ad3b6a9fa2fa54009269c0c858cd2478b688a1f228bf22f7de8',
   'kimi-code':
     '9926d7fa5fac6dcf62aae30c24161907d98a25f36eb4ee7e0e8d25240e6fb172',
   'kyutai-tts-1.6b':
@@ -47,12 +56,15 @@ export const BUNDLED_PLUGIN_DEFINITION_FINGERPRINTS: Readonly<
     '22b48b58b8d7d3021e6c0163771830e2e4e4d973466e700def41fe85ec90644f',
   'llama-cpp':
     '3f33346f01c22fd051c342a2dad66497c8b1a5562cab731f96bd646d04e21101',
+  lmstudio: '0b149a22b0f3eb1e8c73b318fbdfa6e1bc3b1ef679d340df7fca96ff1e3d68d6',
+  localai: 'f8ae40d7504fa3a086d1a9020c362c11e02c8a4aac8d8a35c7b8ada4239ddce2',
   'longcat-audiodit':
     'ac898aaad95181722b4f53303edd4939a9f9b0fcd0c5a8126f39fa80e45cba25',
   meta: 'ebedb2f2df1421883d0da986f6ab38a6d9213a23f5c4602a164c51ac61644b7e',
   mistral: 'a3ebdf1d783105ad2414db12acb6a51fcb0454203d06b4902c5ec6150d017213',
   'mlx-lm': '574f5b9469c48c1defe1664ac149a94ba3f80ab53ca615a13e148c450be402fb',
   modal: '1393d2461ea7cfb5ad3ce7227ea10381052fff79a896b37647ca9ed00bc01096',
+  novita: '761f96db5a22ba0bf20a5974aaef307a1d988c86eebc235f84b6335997cd5bc6',
   'openai-tts':
     '1a2543ff7037035d0c0bf100d3e03c0475d362936df55dcf2ed248dda3f756f2',
   openai: 'fc9a6a15a241b20c736e2d30a5a7343ea8caaa5d4feb5bc7a7441946e6775ba9',
@@ -60,6 +72,13 @@ export const BUNDLED_PLUGIN_DEFINITION_FINGERPRINTS: Readonly<
     '16e96eb41aff47da6bc192f5c6cd63dbcb8ae526a45ac2d43652f62c999dee17',
   'qwen-tts':
     '3a663efb46a9a228a78f850996b8006e886a67c32b52d0e31627586f856a9ba9',
+  sambanova: 'b440eb0e85d17c9497d5529fdf1319e135a9800f2c4cb124e1e7bff483e7bdc2',
+  siliconflow:
+    '9f3c22840f0bd7b5a7ef77f1fcb18401627b6d9faf9310343f05eca480f4012a',
+  together: '4ff172e405132f2e6298f50e8e4a0d6b19cde461af8a5cde724d64b59ce24eb6',
+  vllm: '7884baf9efdf34c2b2bea8ebf9836348266fdad8ca76f7ed772ff3dc061742ba',
+  xai: '129f1f48e72e90135588614250ca09c5aaf9f3e27bf76b58e97dc02fb874ffe5',
+  zhipu: 'ea4bc96ac43033960566d4c42fc0b1cff32357a7190b06317866be4e7519b12c',
 });
 
 const RUNTIME_DEFINITION_FIELDS = new Set([

@@ -63,6 +63,7 @@ export const FusionPanel: React.FC<FusionPanelProps> = ({
 
   const [prompt, setPrompt] = useState(initialPrompt);
   const [selectedModelKeys, setSelectedModelKeys] = useState<string[]>([]);
+  const [includeSynthesis, setIncludeSynthesis] = useState(true);
   const [synthesisModelKey, setSynthesisModelKey] = useState('');
 
   const [estimating, setEstimating] = useState(false);
@@ -83,7 +84,11 @@ export const FusionPanel: React.FC<FusionPanelProps> = ({
     ])
       .then(([availRes, execRes]) => {
         if (cancelled) return;
-        if (availRes.status === 'fulfilled' && availRes.value.success && availRes.value.data) {
+        if (
+          availRes.status === 'fulfilled' &&
+          availRes.value.success &&
+          availRes.value.data
+        ) {
           const data = availRes.value.data;
           setAvailability(data);
           const readyKeys = data.models
@@ -98,7 +103,11 @@ export const FusionPanel: React.FC<FusionPanelProps> = ({
             setSynthesisModelKey(readyKeys[0]);
           }
         }
-        if (execRes.status === 'fulfilled' && execRes.value.success && execRes.value.data) {
+        if (
+          execRes.status === 'fulfilled' &&
+          execRes.value.success &&
+          execRes.value.data
+        ) {
           setExecutions(execRes.value.data);
           if (execRes.value.data.length > 0) {
             setActiveExecution(execRes.value.data[0]);
@@ -132,6 +141,65 @@ export const FusionPanel: React.FC<FusionPanelProps> = ({
     });
   };
 
+  useEffect(() => {
+    if (
+      !open ||
+      !executing ||
+      !activeExecution?.executionId ||
+      activeExecution.status !== 'running'
+    ) {
+      return;
+    }
+    const targetId = activeExecution.executionId;
+    let stopped = false;
+
+    const pollOnce = async () => {
+      try {
+        const res = await fusionApi.getExecution(targetId);
+        if (stopped || !res.success || !res.data) return;
+        const record = res.data;
+        setActiveExecution(record);
+        setExecutions(prev => [
+          record,
+          ...prev.filter(e => e.executionId !== record.executionId),
+        ]);
+        if (record.status !== 'running') {
+          setExecuting(false);
+          if (record.status === 'cancelled') {
+            toast.success(
+              t('chat.fusion.cancelled', 'Fusion execution cancelled')
+            );
+          } else if (record.status === 'failed') {
+            toast.error(
+              t('chat.fusion.executeFailed', 'Failed to execute fusion request')
+            );
+          } else {
+            toast.success(
+              t('chat.fusion.executeSuccess', 'Multi-model fusion completed')
+            );
+          }
+        }
+      } catch {
+        // Retry on next interval tick while active
+      }
+    };
+
+    const timer = setInterval(() => {
+      void pollOnce();
+    }, 300);
+
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [
+    open,
+    executing,
+    activeExecution?.executionId,
+    activeExecution?.status,
+    t,
+  ]);
+
   const minModels = availability?.limits.minModels ?? 2;
   const maxModels = availability?.limits.maxModels ?? 5;
   const canEstimate =
@@ -139,7 +207,7 @@ export const FusionPanel: React.FC<FusionPanelProps> = ({
     prompt.trim().length > 0 &&
     selectedModelKeys.length >= minModels &&
     selectedModelKeys.length <= maxModels &&
-    Boolean(synthesisModelKey) &&
+    (!includeSynthesis || Boolean(synthesisModelKey)) &&
     !estimating &&
     !executing;
 
@@ -151,7 +219,8 @@ export const FusionPanel: React.FC<FusionPanelProps> = ({
       const res = await fusionApi.estimate({
         prompt: prompt.trim(),
         modelKeys: selectedModelKeys,
-        synthesisModelKey,
+        includeSynthesis,
+        ...(includeSynthesis ? { synthesisModelKey } : {}),
       });
       if (!res.success || !res.data) {
         throw new Error(res.error || 'Estimate failed');
@@ -180,7 +249,7 @@ export const FusionPanel: React.FC<FusionPanelProps> = ({
     if (!estimate || !canExecute) return;
     setExecuting(true);
     try {
-      const res = await fusionApi.execute({
+      const res = await fusionApi.startExecution({
         estimateId: estimate.estimateId,
         confirmationToken: estimate.confirmationToken,
         explicitOptIn: true,
@@ -197,18 +266,20 @@ export const FusionPanel: React.FC<FusionPanelProps> = ({
         ...prev.filter(e => e.executionId !== record.executionId),
       ]);
       clearEstimate();
-      toast.success(
-        t('chat.fusion.executeSuccess', 'Multi-model fusion completed')
-      );
+      if (record.status !== 'running') {
+        setExecuting(false);
+        toast.success(
+          t('chat.fusion.executeSuccess', 'Multi-model fusion completed')
+        );
+      }
     } catch (error) {
+      setExecuting(false);
       toast.error(
         extractApiError(
           error,
           t('chat.fusion.executeFailed', 'Failed to execute fusion request')
         )
       );
-    } finally {
-      setExecuting(false);
     }
   };
 
@@ -216,6 +287,7 @@ export const FusionPanel: React.FC<FusionPanelProps> = ({
     try {
       const res = await fusionApi.cancelExecution(executionId);
       if (res.success && res.data?.cancelled) {
+        setExecuting(false);
         const refreshed = await fusionApi
           .getExecution(executionId)
           .catch(() => null);
@@ -223,9 +295,7 @@ export const FusionPanel: React.FC<FusionPanelProps> = ({
           const updated = refreshed.data;
           setActiveExecution(updated);
           setExecutions(prev =>
-            prev.map(e =>
-              e.executionId === updated.executionId ? updated : e
-            )
+            prev.map(e => (e.executionId === updated.executionId ? updated : e))
           );
         } else {
           setActiveExecution(prev =>
@@ -303,7 +373,10 @@ export const FusionPanel: React.FC<FusionPanelProps> = ({
           {availability?.enabled && (
             <div className='space-y-4 rounded-xl border border-line p-4'>
               <div>
-                <label htmlFor='fusion-prompt-input' className={modalLabelClass}>
+                <label
+                  htmlFor='fusion-prompt-input'
+                  className={modalLabelClass}
+                >
                   {t('chat.fusion.promptLabel', 'Fusion Prompt')}
                 </label>
                 <textarea
@@ -369,7 +442,9 @@ export const FusionPanel: React.FC<FusionPanelProps> = ({
                                 ? ` · ${t('chat.routing.cooldownActive', 'Cooldown active')}`
                                 : !model.hasAdapter
                                   ? ` · ${t('evaluations.harness.unavailable', 'Unavailable')}`
-                                  : ''}
+                                  : model.hasCredential === false
+                                    ? ` · ${t('chat.fusion.missingKey', 'No key saved')}`
+                                    : ''}
                             </div>
                           </div>
                         </label>
@@ -379,33 +454,61 @@ export const FusionPanel: React.FC<FusionPanelProps> = ({
                 </div>
 
                 <div className='space-y-3'>
-                  <div>
-                    <label
-                      htmlFor='fusion-synthesis-select'
-                      className={modalLabelClass}
-                    >
-                      {t('chat.fusion.synthesisModelLabel', 'Synthesis model')}
-                    </label>
-                    <select
-                      id='fusion-synthesis-select'
-                      data-testid='fusion-synthesis-select'
-                      value={synthesisModelKey}
+                  <label className='flex items-start gap-2 text-xs text-ink cursor-pointer'>
+                    <input
+                      type='checkbox'
+                      data-testid='fusion-include-synthesis-checkbox'
+                      checked={includeSynthesis}
                       onChange={event => {
-                        setSynthesisModelKey(event.target.value);
+                        setIncludeSynthesis(event.target.checked);
                         clearEstimate();
                       }}
-                      className={modalFieldClass}
-                    >
-                      <option value=''>—</option>
-                      {availability.models
-                        .filter(model => model.hasAdapter && !model.inCooldown)
-                        .map(model => (
-                          <option key={`synth-${model.key}`} value={model.key}>
-                            {model.modelId} ({model.providerId})
-                          </option>
-                        ))}
-                    </select>
-                  </div>
+                      className='mt-0.5'
+                    />
+                    <span>
+                      {t(
+                        'chat.fusion.includeSynthesisLabel',
+                        'Include judge synthesis model (+1 request)'
+                      )}
+                    </span>
+                  </label>
+                  {includeSynthesis && (
+                    <div>
+                      <label
+                        htmlFor='fusion-synthesis-select'
+                        className={modalLabelClass}
+                      >
+                        {t(
+                          'chat.fusion.synthesisModelLabel',
+                          'Synthesis model'
+                        )}
+                      </label>
+                      <select
+                        id='fusion-synthesis-select'
+                        data-testid='fusion-synthesis-select'
+                        value={synthesisModelKey}
+                        onChange={event => {
+                          setSynthesisModelKey(event.target.value);
+                          clearEstimate();
+                        }}
+                        className={modalFieldClass}
+                      >
+                        <option value=''>—</option>
+                        {availability.models
+                          .filter(
+                            model => model.hasAdapter && !model.inCooldown
+                          )
+                          .map(model => (
+                            <option
+                              key={`synth-${model.key}`}
+                              value={model.key}
+                            >
+                              {model.modelId} ({model.providerId})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  )}
 
                   <div className='pt-1'>
                     <Button
@@ -529,11 +632,12 @@ export const FusionPanel: React.FC<FusionPanelProps> = ({
                   {t('chat.fusion.proposersCount', 'proposers')}
                 </div>
                 <div className='flex items-center gap-2'>
-                  {executing && (
+                  {(executing || activeExecution.status === 'running') && (
                     <Button
                       type='button'
                       size='sm'
                       variant='outline'
+                      data-testid='fusion-cancel-btn'
                       onClick={() =>
                         void handleCancelActive(activeExecution.executionId)
                       }
@@ -592,7 +696,10 @@ export const FusionPanel: React.FC<FusionPanelProps> = ({
               {activeExecution.synthesis?.content && (
                 <div className='space-y-1 border-t border-line pt-2.5'>
                   <p className='font-semibold text-ink'>
-                    {t('chat.fusion.synthesisOutputTitle', 'Synthesized Output')}
+                    {t(
+                      'chat.fusion.synthesisOutputTitle',
+                      'Synthesized Output'
+                    )}
                   </p>
                   <pre
                     data-testid='fusion-synthesis-output'
@@ -606,7 +713,10 @@ export const FusionPanel: React.FC<FusionPanelProps> = ({
               {activeExecution.proposerResponses.length > 0 && (
                 <div className='space-y-2 border-t border-line pt-2.5'>
                   <p className='font-semibold text-ink'>
-                    {t('chat.fusion.proposerOutputsTitle', 'Proposer Responses')}
+                    {t(
+                      'chat.fusion.proposerOutputsTitle',
+                      'Proposer Responses'
+                    )}
                   </p>
                   <div className='divide-y divide-line rounded-lg border border-line'>
                     {activeExecution.proposerResponses.map(response => (
@@ -616,7 +726,10 @@ export const FusionPanel: React.FC<FusionPanelProps> = ({
                             {response.modelKey}
                           </span>
                           <span className='text-ink-muted'>
-                            {response.status} · {response.latencyMs}ms
+                            {response.status}
+                            {typeof response.latencyMs === 'number'
+                              ? ` · ${response.latencyMs}ms`
+                              : ''}
                           </span>
                         </div>
                         {response.error ? (

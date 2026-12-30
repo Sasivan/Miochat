@@ -143,6 +143,9 @@ import {
 } from '../utils/pluginDefinitionTrust.js';
 import { encryptionService } from './encryptionService.js';
 import type { StoredPluginDefinition } from '../persistence/extensionTypes.js';
+import { applyCatalogMetadata } from '../utils/pluginCatalogMetadata.js';
+import { hasUnresolvedAccountId } from '../utils/cloudflareWorkersAi.js';
+import { sanitizeCustomHeaders } from './gateway/ssrfGuard.js';
 
 const logger = createLogger('plugins');
 
@@ -397,6 +400,9 @@ function getPluginRoutingAuthProjection(plugin: Plugin): string {
     base_url: (plugin as unknown as Record<string, unknown>).base_url ?? null,
     api_path: (plugin as unknown as Record<string, unknown>).api_path ?? null,
     api_mode: (plugin as unknown as Record<string, unknown>).api_mode ?? null,
+    ...(plugin.custom_headers && Object.keys(plugin.custom_headers).length > 0
+      ? { custom_headers: plugin.custom_headers }
+      : {}),
     auth: {
       header: plugin.auth.header,
       prefix: plugin.auth.prefix ?? '',
@@ -922,6 +928,104 @@ export class PluginService {
     }
   }
 
+  private manualModelsKey(pluginId: string): string {
+    return `manual:${pluginId}`;
+  }
+
+  async getManualModels(pluginId: string, userId?: string): Promise<string[]> {
+    const effectiveUserId = userId || 'default';
+    try {
+      const row = await this.repositories().pluginDiscovery.get(
+        this.manualModelsKey(pluginId),
+        effectiveUserId
+      );
+      if (!row) return [];
+      const parsed = JSON.parse(row.models_json) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      const valid: string[] = [];
+      const seen = new Set<string>();
+      for (const item of parsed) {
+        if (typeof item !== 'string') continue;
+        const trimmed = item.trim();
+        if (!trimmed || seen.has(trimmed)) continue;
+        try {
+          validatePluginModel(trimmed);
+          seen.add(trimmed);
+          valid.push(trimmed);
+        } catch {
+          // Ignore malformed persisted model entry
+        }
+      }
+      return valid;
+    } catch (error) {
+      logger.warn(
+        'Failed to read manual models for plugin %s:',
+        pluginId,
+        error
+      );
+      return [];
+    }
+  }
+
+  async setManualModels(
+    pluginId: string,
+    models: string[],
+    userId?: string
+  ): Promise<string[]> {
+    const effectiveUserId = userId || 'default';
+    const cleaned: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of models) {
+      if (typeof raw !== 'string') {
+        throw new Error('Manual model identifiers must be strings');
+      }
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      validatePluginModel(trimmed);
+      if (!seen.has(trimmed)) {
+        seen.add(trimmed);
+        cleaned.push(trimmed);
+      }
+    }
+
+    const key = this.manualModelsKey(pluginId);
+    if (cleaned.length === 0) {
+      await this.repositories().pluginDiscovery.delete(key, effectiveUserId);
+    } else {
+      await this.repositories().pluginDiscovery.upsert({
+        user_id: effectiveUserId,
+        plugin_id: key,
+        models_json: JSON.stringify(cleaned),
+        updated_at: Date.now(),
+      });
+    }
+    await publishPluginCacheInvalidation({
+      version: 1,
+      scope: 'plugin-user',
+      pluginId,
+      userId: effectiveUserId,
+    });
+    return cleaned;
+  }
+
+  private async clearManualModels(pluginId: string): Promise<void> {
+    try {
+      await this.repositories().pluginDiscovery.delete(
+        this.manualModelsKey(pluginId)
+      );
+    } catch (error) {
+      logger.warn(
+        'Failed to clear manual models for plugin %s:',
+        pluginId,
+        error
+      );
+    }
+  }
+
+  enrichPluginCatalog(plugin: Plugin): Plugin {
+    return applyCatalogMetadata(plugin);
+  }
+
   async clearDiscoveredModels(
     pluginId: string,
     userId?: string
@@ -1064,6 +1168,13 @@ export class PluginService {
       return plugin;
     }
     const models = await this.getDiscoveredModels(plugin.id, userId);
+    const storedManualModels = await this.getManualModels(plugin.id, userId);
+    const manifestManualModels = Array.isArray(plugin.manual_models)
+      ? plugin.manual_models
+      : [];
+    const combinedManualModels = Array.from(
+      new Set([...manifestManualModels, ...storedManualModels])
+    );
     const capabilities = plugin.capabilities
       ? { ...plugin.capabilities }
       : undefined;
@@ -1098,10 +1209,22 @@ export class PluginService {
     );
     const modelContext = this.discoveredModelContextCache.get(catalogKey);
     const modelReasoning = this.discoveredModelReasoningCache.get(catalogKey);
+    const baseModels = models ? [...models] : [...plugin.model_map];
+    const mergedModels =
+      combinedManualModels.length > 0
+        ? Array.from(new Set([...baseModels, ...combinedManualModels]))
+        : undefined;
 
     return {
       ...plugin,
-      ...(models ? { model_map: [...models] } : {}),
+      ...(mergedModels
+        ? { model_map: mergedModels }
+        : models
+          ? { model_map: [...models] }
+          : {}),
+      ...(combinedManualModels.length > 0
+        ? { manual_models: combinedManualModels }
+        : {}),
       ...(capabilities ? { capabilities } : {}),
       ...(modelContext ? { model_context: { ...modelContext } } : {}),
       ...(modelReasoning ? { model_reasoning: { ...modelReasoning } } : {}),
@@ -1992,6 +2115,14 @@ export class PluginService {
       plugin,
       pluginVars
     );
+    if (hasUnresolvedAccountId(effectiveEndpoint)) {
+      return {
+        models: plugin.model_map,
+        outcome: 'missing_credentials',
+        reason:
+          'Cloudflare Account ID (account_id variable) is required for this provider.',
+      };
+    }
     const modelsEndpoint = resolvePluginModelsEndpoint(
       effectiveEndpoint,
       typeof pluginVars.models_endpoint === 'string'
@@ -2419,6 +2550,7 @@ export class PluginService {
         if (!removed) return false;
         this.sharedDefinitionIds.delete(id);
         await this.clearDiscoveredModels(id);
+        await this.clearManualModels(id);
         return true;
       } catch (error) {
         logger.error('Failed to delete shared plugin %s:', sanitizedId, error);
@@ -2449,6 +2581,7 @@ export class PluginService {
       await pluginVariablesService.deletePluginVariables(id);
       await pluginCredentialsService.deleteAllPluginCredentials(id);
       await this.clearDiscoveredModels(id);
+      await this.clearManualModels(id);
 
       return true;
     } catch (error) {
@@ -2622,13 +2755,28 @@ export class PluginService {
   async getPluginStatus(userId?: string): Promise<PluginStatus[]> {
     const plugins = await this.getAllPlugins(userId);
     return Promise.all(
-      plugins.map(async plugin => ({
-        id: plugin.id,
-        active: plugin.active || false,
-        available:
+      plugins.map(async plugin => {
+        const hasKey =
           !pluginRequiresApiKey(plugin) ||
-          (await this.getApiKey(plugin, userId)) !== null,
-      }))
+          (await this.getApiKey(plugin, userId)) !== null;
+        let hasValidRouting = true;
+        if (hasUnresolvedAccountId(plugin.endpoint)) {
+          try {
+            const effective = await this.resolveOperationEndpoint(
+              plugin,
+              userId
+            );
+            hasValidRouting = !hasUnresolvedAccountId(effective);
+          } catch {
+            hasValidRouting = false;
+          }
+        }
+        return {
+          id: plugin.id,
+          active: plugin.active || false,
+          available: hasKey && hasValidRouting,
+        };
+      })
     );
   }
 
@@ -2691,6 +2839,11 @@ export class PluginService {
       activePlugin,
       pluginVars
     );
+    if (hasUnresolvedAccountId(effectiveEndpoint)) {
+      throw new Error(
+        `Cloudflare Account ID (account_id variable) is required for plugin ${activePlugin.id}`
+      );
+    }
     const processedEndpoint = applyModelEndpointTemplate(
       effectiveEndpoint,
       model
@@ -2862,6 +3015,11 @@ export class PluginService {
       activePlugin,
       pluginVars
     );
+    if (hasUnresolvedAccountId(effectiveEndpoint)) {
+      throw new Error(
+        `Cloudflare Account ID (account_id variable) is required for plugin ${activePlugin.id}`
+      );
+    }
     const chatProtocol = pluginChatProtocol(activePlugin, model);
     const templatedEndpoint = applyModelEndpointTemplate(
       effectiveEndpoint,
@@ -3091,9 +3249,50 @@ export class PluginService {
       !variableNames.includes(null) &&
       new Set(variableNames).size === variableNames.length;
 
+    let customHeadersValid = true;
+    if (pluginRecord?.custom_headers !== undefined) {
+      if (
+        typeof pluginRecord.custom_headers !== 'object' ||
+        pluginRecord.custom_headers === null ||
+        Array.isArray(pluginRecord.custom_headers)
+      ) {
+        customHeadersValid = false;
+      } else {
+        try {
+          sanitizeCustomHeaders(
+            pluginRecord.custom_headers as Record<string, string>
+          );
+        } catch {
+          customHeadersValid = false;
+        }
+      }
+    }
+
+    let manualModelsValid = true;
+    if (pluginRecord?.manual_models !== undefined) {
+      if (!Array.isArray(pluginRecord.manual_models)) {
+        manualModelsValid = false;
+      } else {
+        for (const item of pluginRecord.manual_models) {
+          if (typeof item !== 'string') {
+            manualModelsValid = false;
+            break;
+          }
+          try {
+            validatePluginModel(item);
+          } catch {
+            manualModelsValid = false;
+            break;
+          }
+        }
+      }
+    }
+
     return (
       pluginRecord !== null &&
       hasUniqueVariableNames &&
+      customHeadersValid &&
+      manualModelsValid &&
       typeof pluginRecord.id === 'string' &&
       typeof pluginRecord.name === 'string' &&
       typeof pluginRecord.type === 'string' &&

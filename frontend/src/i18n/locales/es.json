@@ -218,6 +218,12 @@
       "tooManyAttempts": "Demasiados intentos. Espera unos minutos e inténtalo de nuevo.",
       "unavailable": "La confirmación de identidad no está disponible ahora. Inténtalo de nuevo en un momento.",
       "noMethod": "Esta cuenta no puede confirmar su identidad aquí. Cierra sesión, vuelve a iniciarla e inténtalo de nuevo."
+    },
+    "errors": {
+      "rateLimited": "Demasiados intentos. Espera unos minutos e inténtalo de nuevo.",
+      "rateLimitedSeconds": "Demasiados intentos. Por favor, espera {{seconds}} segundos e inténtalo de nuevo.",
+      "rateLimitedMinutes": "Demasiados intentos. Por favor, espera unos {{minutes}} minutos e inténtalo de nuevo.",
+      "serviceUnavailable": "La protección de autenticación no está disponible temporalmente. Inténtalo de nuevo en unos momentos."
     }
   },
   "setup": {

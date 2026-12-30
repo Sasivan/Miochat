@@ -246,69 +246,71 @@ export const SettingsToolsTab: React.FC = () => {
             {t('toolsPage.approvalNotice')}
           </p>
 
-      {loading ? null : servers.length === 0 ? (
-        <div className='px-3 py-16 text-center'>
-          <Wrench className='mx-auto mb-3 h-6 w-6 text-gray-300 dark:text-dark-400' />
-          <p className='text-sm text-gray-500 dark:text-dark-500'>
-            {t('toolsPage.empty')}
-          </p>
-          <p className='mx-auto mt-2 max-w-md text-[13px] leading-6 text-gray-400 dark:text-dark-500'>
-            {isAdmin
-              ? t('toolsPage.emptyHintAdmin')
-              : t('toolsPage.emptyHintUser')}
-          </p>
-        </div>
-      ) : (
-        <div className='space-y-2'>
-          {servers.map(server => (
-            <ToolServerCard
-              key={server.id}
-              server={server}
-              isAdmin={isAdmin}
-              onEdit={target => {
-                setEditing(target);
+          {loading ? null : servers.length === 0 ? (
+            <div className='px-3 py-16 text-center'>
+              <Wrench className='mx-auto mb-3 h-6 w-6 text-gray-300 dark:text-dark-400' />
+              <p className='text-sm text-gray-500 dark:text-dark-500'>
+                {t('toolsPage.empty')}
+              </p>
+              <p className='mx-auto mt-2 max-w-md text-[13px] leading-6 text-gray-400 dark:text-dark-500'>
+                {isAdmin
+                  ? t('toolsPage.emptyHintAdmin')
+                  : t('toolsPage.emptyHintUser')}
+              </p>
+            </div>
+          ) : (
+            <div className='space-y-2'>
+              {servers.map(server => (
+                <ToolServerCard
+                  key={server.id}
+                  server={server}
+                  isAdmin={isAdmin}
+                  onEdit={target => {
+                    setEditing(target);
+                    setModalOpen(true);
+                  }}
+                  onDelete={setDeleting}
+                  onChanged={refresh}
+                />
+              ))}
+            </div>
+          )}
+
+          <ToolApprovalsSection
+            approvals={approvals}
+            servers={servers}
+            revoking={revoking}
+            onRevoke={approvalId => void handleRevoke(approvalId)}
+          />
+
+          {isAdmin && !loading && (
+            <WorkspaceTemplateGrid
+              title={t('toolsPage.templatesTitle')}
+              testId='tool-server-template'
+              cards={TOOL_SERVER_TEMPLATES.map(template => ({
+                id: template.id,
+                name: t(`toolsPage.templates.${template.id}.name`),
+                description: t(
+                  `toolsPage.templates.${template.id}.description`
+                ),
+                meta: template.input.baseUrl,
+              }))}
+              onPick={id => {
+                const template = TOOL_SERVER_TEMPLATES.find(
+                  entry => entry.id === id
+                );
+                if (!template) return;
+                setEditing(null);
+                setTemplatePrefill({
+                  ...template.input,
+                  description:
+                    template.input.description ??
+                    t(`toolsPage.templates.${template.id}.description`),
+                });
                 setModalOpen(true);
               }}
-              onDelete={setDeleting}
-              onChanged={refresh}
             />
-          ))}
-        </div>
-      )}
-
-      <ToolApprovalsSection
-        approvals={approvals}
-        servers={servers}
-        revoking={revoking}
-        onRevoke={approvalId => void handleRevoke(approvalId)}
-      />
-
-      {isAdmin && !loading && (
-        <WorkspaceTemplateGrid
-          title={t('toolsPage.templatesTitle')}
-          testId='tool-server-template'
-          cards={TOOL_SERVER_TEMPLATES.map(template => ({
-            id: template.id,
-            name: t(`toolsPage.templates.${template.id}.name`),
-            description: t(`toolsPage.templates.${template.id}.description`),
-            meta: template.input.baseUrl,
-          }))}
-          onPick={id => {
-            const template = TOOL_SERVER_TEMPLATES.find(
-              entry => entry.id === id
-            );
-            if (!template) return;
-            setEditing(null);
-            setTemplatePrefill({
-              ...template.input,
-              description:
-                template.input.description ??
-                t(`toolsPage.templates.${template.id}.description`),
-            });
-            setModalOpen(true);
-          }}
-        />
-      )}
+          )}
         </>
       )}
 

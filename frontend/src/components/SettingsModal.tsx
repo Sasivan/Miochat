@@ -103,6 +103,8 @@ import {
   ttsApi,
   imageGenApi,
   pluginApi,
+  type CreateCustomProviderPayload,
+  type PluginConnectionTestResult,
   findTTSModel,
   resolveTTSModel,
   TTSModel,
@@ -1297,6 +1299,77 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     await exportPlugin(id);
   };
 
+  const handleCreateCustomPlugin = async (
+    payload: CreateCustomProviderPayload
+  ): Promise<boolean> => {
+    try {
+      const response = await pluginApi.createCustomPlugin(payload);
+      if (!response.success || !response.data) {
+        toast.error(
+          response.error || t('settings.plugins.customProviderSaveFailed')
+        );
+        return false;
+      }
+      await Promise.all([
+        loadPlugins(),
+        loadModels(),
+        queryClient.invalidateQueries({ queryKey: ['plugin-credentials'] }),
+        queryClient.invalidateQueries({ queryKey: ['image-gen-data'] }),
+        queryClient.invalidateQueries({ queryKey: ['tts-data'] }),
+      ]);
+      toast.success(t('settings.plugins.customProviderSaved'));
+      return true;
+    } catch (error) {
+      toast.error(
+        getErrorMessage(error, t('settings.plugins.customProviderSaveFailed'))
+      );
+      return false;
+    }
+  };
+
+  const handleTestPluginConnection = async (
+    id: string
+  ): Promise<PluginConnectionTestResult | null> => {
+    try {
+      const response = await pluginApi.testPluginConnection(id);
+      if (!response.success || !response.data) {
+        toast.error(
+          response.error || t('settings.plugins.connectionTestFailed')
+        );
+        return null;
+      }
+      return response.data;
+    } catch (error) {
+      toast.error(
+        getErrorMessage(error, t('settings.plugins.connectionTestFailed'))
+      );
+      return null;
+    }
+  };
+
+  const handleUpdateManualModels = async (
+    id: string,
+    models: string[]
+  ): Promise<boolean> => {
+    try {
+      const response = await pluginApi.updateManualModels(id, models);
+      if (!response.success) {
+        toast.error(
+          response.error || t('settings.plugins.manualModelsSaveFailed')
+        );
+        return false;
+      }
+      await Promise.all([loadPlugins(), loadModels()]);
+      toast.success(t('settings.plugins.manualModelsSaved'));
+      return true;
+    } catch (error) {
+      toast.error(
+        getErrorMessage(error, t('settings.plugins.manualModelsSaveFailed'))
+      );
+      return false;
+    }
+  };
+
   if (!isOpen) return null;
 
   const handleThemeChange = (mode: Theme['mode']) => {
@@ -2055,6 +2128,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             onExportPlugin={handleExportPlugin}
             onSaveApiKey={handleSaveApiKey}
             onDeleteApiKey={handleDeleteApiKey}
+            onCreateCustomPlugin={handleCreateCustomPlugin}
+            onTestPluginConnection={handleTestPluginConnection}
+            onUpdateManualModels={handleUpdateManualModels}
           />
         );
 

@@ -111,11 +111,7 @@ export type ToolPermissionTier =
   | 'restricted';
 
 export type NormalizedToolSource =
-  | 'builtin'
-  | 'openapi'
-  | 'mcp'
-  | 'stage5_workspace'
-  | 'strands_workspace';
+  'builtin' | 'openapi' | 'mcp' | 'stage5_workspace' | 'strands_workspace';
 
 export interface ToolRegistryEntry {
   name: string;
@@ -137,11 +133,18 @@ export interface ToolRegistryResponse {
 export interface ToolRegistryExecuteResult {
   ok: boolean;
   toolName: string;
+  source?: NormalizedToolSource;
   permissionTier?: ToolPermissionTier;
+  outputText?: string;
+  structuredOutput?: Record<string, unknown>;
+  truncated?: boolean;
+  durationMs?: number;
+  errorCode?: string;
+  auditId?: string;
+  /** Legacy / mock aliases kept optional for test fixtures. */
   output?: unknown;
   error?: string;
   code?: string;
-  durationMs?: number;
   requiresApproval?: boolean;
 }
 
@@ -287,7 +290,8 @@ export const toolsApi = {
   getRegistry: (
     includeStrands = false
   ): Promise<ApiResponse<ToolRegistryResponse>> => {
-    if (isDemoMode()) return createDemoResponse({ available: false, tools: [] });
+    if (isDemoMode())
+      return createDemoResponse({ available: false, tools: [] });
     return api
       .get('/tools/registry', {
         params: includeStrands ? { includeStrands: 'true' } : undefined,
@@ -313,7 +317,9 @@ export const toolsApi = {
     return api.get('/tools/audit', { params }).then(res => res.data);
   },
 
-  probeServerHealth: (serverId: string): Promise<ApiResponse<McpServerHealth>> =>
+  probeServerHealth: (
+    serverId: string
+  ): Promise<ApiResponse<McpServerHealth>> =>
     api.get(`/tools/servers/${serverId}/health`).then(res => res.data),
 
   listServerResources: (

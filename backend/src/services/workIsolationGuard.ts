@@ -22,11 +22,7 @@ import {
 import { WorkRuntimeError } from './workRuntimeShared.js';
 
 export type WorkIsolationMode =
-  | 'disabled'
-  | 'socket-proxy'
-  | 'rootless-docker'
-  | 'gvisor'
-  | 'microvm-kata';
+  'disabled' | 'socket-proxy' | 'rootless-docker' | 'gvisor' | 'microvm-kata';
 
 export interface WorkIsolationPolicyResult {
   allowed: boolean;

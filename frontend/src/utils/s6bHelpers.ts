@@ -27,7 +27,9 @@ import type {
  * Pure incremental SSE frame parser for `/agents/:id/runs?stream=true`.
  * Returns parsed event objects plus any trailing incomplete chunk.
  */
-export function parseAgentSseBuffer<T extends { type: string } = { type: string; [key: string]: unknown }>(
+export function parseAgentSseBuffer<
+  T extends { type: string } = { type: string; [key: string]: unknown },
+>(
   buffer: string
 ): {
   events: T[];
@@ -48,7 +50,11 @@ export function parseAgentSseBuffer<T extends { type: string } = { type: string;
     if (!rawJson || rawJson === '[DONE]') continue;
     try {
       const parsed = JSON.parse(rawJson) as T;
-      if (parsed && typeof parsed === 'object' && typeof parsed.type === 'string') {
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        typeof parsed.type === 'string'
+      ) {
         events.push(parsed);
       }
     } catch {
@@ -99,7 +105,9 @@ export function filterAgents(
   });
 }
 
-export function validateAgentFormInput(input: Partial<CustomAgentInput>): string[] {
+export function validateAgentFormInput(
+  input: Partial<CustomAgentInput>
+): string[] {
   const errors: string[] = [];
   if (!input.name?.trim()) {
     errors.push('Agent name is required.');
@@ -160,7 +168,8 @@ export function filterRegistryTools(
 ): ToolRegistryEntry[] {
   const q = options.query.trim().toLowerCase();
   return tools.filter(tool => {
-    if (options.source !== 'all' && tool.source !== options.source) return false;
+    if (options.source !== 'all' && tool.source !== options.source)
+      return false;
     if (options.tier !== 'all' && tool.permissionTier !== options.tier) {
       return false;
     }
@@ -193,12 +202,17 @@ export function parseToolArgumentsJson(
   } catch (error) {
     return {
       ok: false,
-      error: error instanceof Error ? `Invalid JSON: ${error.message}` : 'Invalid JSON.',
+      error:
+        error instanceof Error
+          ? `Invalid JSON: ${error.message}`
+          : 'Invalid JSON.',
     };
   }
 }
 
-export function permissionTierRequiresConfirm(tier: ToolPermissionTier): boolean {
+export function permissionTierRequiresConfirm(
+  tier: ToolPermissionTier
+): boolean {
   return tier !== 'read_only';
 }
 

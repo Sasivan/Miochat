@@ -69,11 +69,7 @@ export interface AgentRun {
   userId: string;
   sessionId?: string;
   status:
-    | 'running'
-    | 'awaiting_approval'
-    | 'completed'
-    | 'failed'
-    | 'cancelled';
+    'running' | 'awaiting_approval' | 'completed' | 'failed' | 'cancelled';
   prompt: string;
   finalOutput?: string;
   error?: string;
@@ -155,7 +151,11 @@ export function parseAgentSseBuffer(buffer: string): {
     if (!rawJson || rawJson === '[DONE]') continue;
     try {
       const parsed = JSON.parse(rawJson) as AgentRunEvent;
-      if (parsed && typeof parsed === 'object' && typeof parsed.type === 'string') {
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        typeof parsed.type === 'string'
+      ) {
         events.push(parsed);
       }
     } catch {

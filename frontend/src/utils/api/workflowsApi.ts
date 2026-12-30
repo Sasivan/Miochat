@@ -21,13 +21,7 @@ import { api, createDemoResponse } from './client';
 
 export type WorkflowStepType = 'agent' | 'tool' | 'condition';
 export type WorkflowConditionOp =
-  | 'eq'
-  | 'neq'
-  | 'contains'
-  | 'exists'
-  | 'truthy'
-  | 'gt'
-  | 'lt';
+  'eq' | 'neq' | 'contains' | 'exists' | 'truthy' | 'gt' | 'lt';
 
 export interface WorkflowStep {
   id: string;
@@ -68,6 +62,7 @@ export interface WorkflowInput {
   steps: WorkflowStep[];
   enabled?: boolean;
   maxRunTimeoutMs?: number;
+  strictDag?: boolean;
 }
 
 export interface WorkflowRun {
@@ -75,11 +70,7 @@ export interface WorkflowRun {
   workflowId: string;
   userId: string;
   status:
-    | 'running'
-    | 'awaiting_approval'
-    | 'completed'
-    | 'failed'
-    | 'cancelled';
+    'running' | 'awaiting_approval' | 'completed' | 'failed' | 'cancelled';
   currentStepId?: string;
   input: Record<string, unknown>;
   variables: Record<string, unknown>;

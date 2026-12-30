@@ -35,11 +35,7 @@ import {
   Switch,
 } from '@/components/ui';
 import { confirmAction } from '@/components/ui/confirmStore';
-import {
-  workflowsApi,
-  type Workflow,
-  type WorkflowRun,
-} from '@/utils/api';
+import { workflowsApi, type Workflow, type WorkflowRun } from '@/utils/api';
 import {
   duplicateWorkflowPayload,
   filterWorkflows,
@@ -80,9 +76,7 @@ export const WorkflowsPanel: React.FC = () => {
       setWorkflows(wfRes.data ?? []);
       setRuns(runsRes.success && runsRes.data ? runsRes.data : []);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Failed to load workflows'
-      );
+      setError(err instanceof Error ? err.message : 'Failed to load workflows');
     } finally {
       setLoading(false);
     }
@@ -115,7 +109,8 @@ export const WorkflowsPanel: React.FC = () => {
   }, []);
 
   const filteredWorkflows = useMemo(
-    () => filterWorkflows(workflows, { query: searchQuery, status: statusFilter }),
+    () =>
+      filterWorkflows(workflows, { query: searchQuery, status: statusFilter }),
     [searchQuery, statusFilter, workflows]
   );
 
@@ -135,7 +130,9 @@ export const WorkflowsPanel: React.FC = () => {
       setWorkflows(prev =>
         prev.map(item => (item.id === workflow.id ? res.data! : item))
       );
-      toast.success(res.data.enabled ? 'Workflow enabled' : 'Workflow disabled');
+      toast.success(
+        res.data.enabled ? 'Workflow enabled' : 'Workflow disabled'
+      );
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : 'Failed to toggle workflow'

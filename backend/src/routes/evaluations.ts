@@ -451,9 +451,7 @@ router.post('/harness/run', async (req: AuthenticatedRequest, res) => {
     const actor = userId(req);
     const body = (req.body ?? {}) as Record<string, unknown>;
     const executionMode =
-      typeof body.executionMode === 'string'
-        ? body.executionMode
-        : 'simulated';
+      typeof body.executionMode === 'string' ? body.executionMode : 'simulated';
     if (executionMode === 'live_provider') {
       res.status(400).json({
         success: false,
@@ -506,7 +504,9 @@ router.get('/harness/runs/:runId', async (req: AuthenticatedRequest, res) => {
       param(req.params.runId)
     );
     if (!run) {
-      res.status(404).json({ success: false, message: 'Harness run not found' });
+      res
+        .status(404)
+        .json({ success: false, message: 'Harness run not found' });
       return;
     }
     res.json({ success: true, data: run });

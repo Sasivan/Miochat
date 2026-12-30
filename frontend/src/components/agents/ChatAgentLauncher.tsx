@@ -219,7 +219,10 @@ export const ChatAgentLauncher: React.FC<ChatAgentLauncherProps> = ({
             ) : (
               <>
                 <div>
-                  <label htmlFor='chat-agent-select' className={modalLabelClass}>
+                  <label
+                    htmlFor='chat-agent-select'
+                    className={modalLabelClass}
+                  >
                     Agent
                   </label>
                   <select
@@ -237,7 +240,10 @@ export const ChatAgentLauncher: React.FC<ChatAgentLauncherProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label htmlFor='chat-agent-prompt' className={modalLabelClass}>
+                  <label
+                    htmlFor='chat-agent-prompt'
+                    className={modalLabelClass}
+                  >
                     Prompt
                   </label>
                   <textarea

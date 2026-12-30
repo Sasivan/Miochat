@@ -124,7 +124,9 @@ test('hostile HTML artifact enforces opaque origin, blocks parent access and pop
     .frameLocator('iframe[title="Artifact"]');
   await expect(frame.locator('#probe')).toBeVisible();
 
-  const result = JSON.parse((await frame.locator('#probe').textContent()) || '{}');
+  const result = JSON.parse(
+    (await frame.locator('#probe').textContent()) || '{}'
+  );
   expect(result).toEqual({
     origin: 'null',
     canReadParent: false,
@@ -224,7 +226,8 @@ test('editing hostile SVG markup inside Monaco and clicking Apply still enforces
                 id: 'edit-svg-1',
                 type: 'svg',
                 title: 'Editable SVG',
-                content: '<svg xmlns="http://www.w3.org/2000/svg"><circle cx="10" cy="10" r="5"/></svg>',
+                content:
+                  '<svg xmlns="http://www.w3.org/2000/svg"><circle cx="10" cy="10" r="5"/></svg>',
                 createdAt: now,
                 updatedAt: now,
               },

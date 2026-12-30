@@ -15,10 +15,7 @@
  * limitations under the License.
  */
 
-import {
-  supportsAll,
-  type ModelRegistryEntry,
-} from './capabilityRegistry.js';
+import { supportsAll, type ModelRegistryEntry } from './capabilityRegistry.js';
 import {
   GatewayProviderError,
   type CapabilityName,
@@ -130,7 +127,9 @@ export const DEFAULT_BENCHMARK_CASES: readonly BenchmarkCase[] = [
     validate: res => {
       try {
         const parsed = JSON.parse(res.content) as Record<string, unknown>;
-        return typeof parsed.ok === 'boolean' && typeof parsed.score === 'number';
+        return (
+          typeof parsed.ok === 'boolean' && typeof parsed.score === 'number'
+        );
       } catch {
         return false;
       }

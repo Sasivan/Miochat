@@ -71,9 +71,9 @@ export const AgentRunDrawer: React.FC<AgentRunDrawerProps> = ({
   const [isStreaming, setIsStreaming] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [approvalScope, setApprovalScope] = useState<'once' | 'session' | 'always'>(
-    'once'
-  );
+  const [approvalScope, setApprovalScope] = useState<
+    'once' | 'session' | 'always'
+  >('once');
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -235,9 +235,7 @@ export const AgentRunDrawer: React.FC<AgentRunDrawerProps> = ({
         toast.error(res.error || 'Failed to cancel run');
       }
     } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : 'Failed to cancel run'
-      );
+      toast.error(err instanceof Error ? err.message : 'Failed to cancel run');
     } finally {
       setBusyAction(false);
     }
@@ -385,7 +383,9 @@ export const AgentRunDrawer: React.FC<AgentRunDrawerProps> = ({
                 <ShieldAlert className='h-4 w-4 shrink-0' />
                 <span>
                   Approval required to run{' '}
-                  <code className='font-mono'>{run.pendingApproval.toolName}</code>
+                  <code className='font-mono'>
+                    {run.pendingApproval.toolName}
+                  </code>
                 </span>
               </div>
               <p className='text-xs text-ink-muted'>
@@ -436,7 +436,9 @@ export const AgentRunDrawer: React.FC<AgentRunDrawerProps> = ({
           )}
 
           <div>
-            <div className={modalLabelClass}>Execution Steps ({steps.length})</div>
+            <div className={modalLabelClass}>
+              Execution Steps ({steps.length})
+            </div>
             {steps.length === 0 ? (
               <p className='text-xs text-ink-muted'>
                 {isStreaming

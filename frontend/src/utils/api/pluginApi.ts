@@ -144,6 +144,36 @@ const emptyUsageAnalytics = (days: number): PluginUsageAnalytics => {
   };
 };
 
+export type CustomProviderPreset =
+  'nvidia-nim' | 'open-webui' | 'freellmapi' | 'custom';
+
+export interface CreateCustomProviderPayload {
+  preset?: CustomProviderPreset;
+  id?: string;
+  name: string;
+  baseUrl: string;
+  apiPath?: string;
+  apiMode?: 'chat_completions' | 'responses';
+  authHeader?: string;
+  authPrefix?: string;
+  keyEnv?: string;
+  noAuthRequired?: boolean;
+  customHeaders?: Record<string, string>;
+  apiKey?: string;
+  manualModels: string[];
+  freeTierStatus?: 'free' | 'trial' | 'paid' | 'local' | 'unknown';
+}
+
+export interface PluginConnectionTestResult {
+  reachable: boolean;
+  status: number;
+  statusLabel: string;
+  latencyMs: number;
+  discoveredCount: number;
+  endpoint: string;
+  error?: string;
+}
+
 export const pluginApi = {
   getUsage: (
     days = 30,
@@ -222,6 +252,49 @@ export const pluginApi = {
       return createDemoResponse<Plugin>({} as Plugin, false);
     }
     return api.post('/plugins/install', pluginData).then(res => res.data);
+  },
+
+  createCustomPlugin: (
+    payload: CreateCustomProviderPayload
+  ): Promise<ApiResponse<Plugin>> => {
+    if (isDemoMode()) {
+      return createDemoResponse<Plugin>({} as Plugin, false);
+    }
+    return api.post('/plugins/custom', payload).then(res => res.data);
+  },
+
+  testPluginConnection: (
+    id: string
+  ): Promise<ApiResponse<PluginConnectionTestResult>> => {
+    if (isDemoMode()) {
+      return createDemoResponse<PluginConnectionTestResult>(
+        {
+          reachable: false,
+          status: 0,
+          statusLabel: 'demo_mode',
+          latencyMs: 0,
+          discoveredCount: 0,
+          endpoint: '',
+          error: 'Unavailable in demo mode',
+        },
+        false
+      );
+    }
+    return api
+      .post(`/plugins/${encodeURIComponent(id)}/test`)
+      .then(res => res.data);
+  },
+
+  updateManualModels: (
+    id: string,
+    models: string[]
+  ): Promise<ApiResponse<Plugin>> => {
+    if (isDemoMode()) {
+      return createDemoResponse<Plugin>({} as Plugin, false);
+    }
+    return api
+      .put(`/plugins/${encodeURIComponent(id)}/manual-models`, { models })
+      .then(res => res.data);
   },
 
   updatePlugin: (

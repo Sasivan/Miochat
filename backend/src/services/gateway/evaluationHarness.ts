@@ -34,15 +34,14 @@ import { DecisionRoutingService } from './decisionRouting.js';
 import { ModelCapabilityIntelligenceService } from './modelIntelligence.js';
 import { execBinary } from './processingJobs.js';
 import { resolveDataDirectory } from '../../utils/dataDirectory.js';
+import { resolveExecutablePath } from '../../utils/executableLookup.js';
 
 export const PROMPTFOO_PINNED_VERSION = '0.128.0';
 export const PROMPTFOO_LICENSE = 'MIT';
 export const S3C_TEST_SET_VERSION = 's3c-v1.0.0';
 
 export type EvaluationExecutionMode =
-  | 'simulated'
-  | 'promptfoo_cli'
-  | 'live_provider';
+  'simulated' | 'promptfoo_cli' | 'live_provider';
 
 export interface PromptfooCliStatus {
   available: boolean;
@@ -235,17 +234,7 @@ export function redactEvaluationObject<T>(value: T): T {
 }
 
 export async function detectBinaryPath(name: string): Promise<string | null> {
-  if (!/^[a-zA-Z0-9._-]+$/.test(name)) return null;
-  try {
-    const res = await execBinary('which', [name], {
-      timeoutMs: 3000,
-      maxBuffer: 64 * 1024,
-    });
-    const resolved = res.stdout.trim().split('\n')[0]?.trim();
-    return resolved || null;
-  } catch {
-    return null;
-  }
+  return resolveExecutablePath(name);
 }
 
 export async function detectPromptfooCli(
@@ -280,10 +269,7 @@ export async function detectPromptfooCli(
   };
 }
 
-function assertPathInsideRoot(
-  targetPath: string,
-  allowedRoot: string
-): string {
+function assertPathInsideRoot(targetPath: string, allowedRoot: string): string {
   const resolvedRoot = path.resolve(allowedRoot);
   const resolvedTarget = path.resolve(targetPath);
   const rel = path.relative(resolvedRoot, resolvedTarget);
@@ -339,14 +325,7 @@ export async function runPromptfooCli(options: {
   try {
     await execFn(
       cli.binaryPath,
-      [
-        'eval',
-        '--config',
-        safeConfig,
-        '--output',
-        safeOutput,
-        '--no-cache',
-      ],
+      ['eval', '--config', safeConfig, '--output', safeOutput, '--no-cache'],
       { cwd: path.resolve(options.allowedRoot), timeoutMs: 60000 }
     );
     const rawJson = await readFileFn(safeOutput);

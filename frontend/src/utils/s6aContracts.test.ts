@@ -166,13 +166,18 @@ test('processingJobs handles terminal states, merging, and 404 expiry', () => {
   assert.equal(isTerminalProcessingStatus('expired'), true);
 
   const makeStatusError = (status: number) =>
-    new HttpError(`HTTP ${status}`, 'ERR_BAD_REQUEST', {}, {
-      data: {},
-      status,
-      statusText: String(status),
-      headers: new Headers(),
-      config: {},
-    });
+    new HttpError(
+      `HTTP ${status}`,
+      'ERR_BAD_REQUEST',
+      {},
+      {
+        data: {},
+        status,
+        statusText: String(status),
+        headers: new Headers(),
+        config: {},
+      }
+    );
 
   assert.equal(isProcessingJobExpiredError(makeStatusError(404)), true);
   assert.equal(isProcessingJobExpiredError(makeStatusError(500)), false);
@@ -206,7 +211,10 @@ test('processingJobs handles terminal states, merging, and 404 expiry', () => {
 });
 
 test('extractApiError reads message, error, or fallback cleanly', () => {
-  assert.equal(extractApiError({ message: 'Run failed' }, 'fallback'), 'Run failed');
+  assert.equal(
+    extractApiError({ message: 'Run failed' }, 'fallback'),
+    'Run failed'
+  );
   assert.equal(
     extractApiError({ data: { message: 'Route failed' } }, 'fallback'),
     'Route failed'
@@ -220,15 +228,24 @@ test('extractApiError reads message, error, or fallback cleanly', () => {
 
 test('isSupportedMediaProcessingFile validates audio and video extensions', () => {
   assert.equal(
-    isSupportedMediaProcessingFile({ name: 'clip.mp4', type: 'video/mp4' } as File),
+    isSupportedMediaProcessingFile({
+      name: 'clip.mp4',
+      type: 'video/mp4',
+    } as File),
     true
   );
   assert.equal(
-    isSupportedMediaProcessingFile({ name: 'voice.wav', type: 'audio/wav' } as File),
+    isSupportedMediaProcessingFile({
+      name: 'voice.wav',
+      type: 'audio/wav',
+    } as File),
     true
   );
   assert.equal(
-    isSupportedMediaProcessingFile({ name: 'notes.txt', type: 'text/plain' } as File),
+    isSupportedMediaProcessingFile({
+      name: 'notes.txt',
+      type: 'text/plain',
+    } as File),
     false
   );
 });

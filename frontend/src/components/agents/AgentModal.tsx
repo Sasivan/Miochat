@@ -161,7 +161,9 @@ export const AgentModal: React.FC<AgentModalProps> = ({
     value: string
   ) => {
     setList(prev =>
-      prev.includes(value) ? prev.filter(item => item !== value) : [...prev, value]
+      prev.includes(value)
+        ? prev.filter(item => item !== value)
+        : [...prev, value]
     );
   };
 
@@ -231,7 +233,12 @@ export const AgentModal: React.FC<AgentModalProps> = ({
       testId='agent-modal'
       footer={
         <>
-          <Button type='button' variant='outline' onClick={onClose} disabled={saving}>
+          <Button
+            type='button'
+            variant='outline'
+            onClick={onClose}
+            disabled={saving}
+          >
             Cancel
           </Button>
           <Button
@@ -504,7 +511,9 @@ export const AgentModal: React.FC<AgentModalProps> = ({
                 MCP / Tool Servers ({mcpServerIds.length} selected)
               </div>
               {servers.length === 0 ? (
-                <p className='text-xs text-ink-muted'>No tool servers configured.</p>
+                <p className='text-xs text-ink-muted'>
+                  No tool servers configured.
+                </p>
               ) : (
                 <div className='max-h-32 space-y-1 overflow-y-auto rounded-lg border border-line bg-surface-raised p-2'>
                   {servers.map(server => (

@@ -42,11 +42,19 @@ const frontendDir = path.resolve(utilsDir, '..', '..');
 
 test('language resolution covers JS/TS/JSON/HTML/CSS/Markdown/XML/SVG and falls back safely', () => {
   assert.equal(
-    resolveArtifactEditorLanguage({ type: 'code', language: 'tsx', title: 'App' }),
+    resolveArtifactEditorLanguage({
+      type: 'code',
+      language: 'tsx',
+      title: 'App',
+    }),
     'typescript'
   );
   assert.equal(
-    resolveArtifactEditorLanguage({ type: 'code', language: 'jsx', title: 'App' }),
+    resolveArtifactEditorLanguage({
+      type: 'code',
+      language: 'jsx',
+      title: 'App',
+    }),
     'javascript'
   );
   assert.equal(
@@ -58,7 +66,11 @@ test('language resolution covers JS/TS/JSON/HTML/CSS/Markdown/XML/SVG and falls 
     'html'
   );
   assert.equal(
-    resolveArtifactEditorLanguage({ type: 'code', language: 'sass', title: 's' }),
+    resolveArtifactEditorLanguage({
+      type: 'code',
+      language: 'sass',
+      title: 's',
+    }),
     'scss'
   );
   assert.equal(
@@ -88,7 +100,11 @@ test('language resolution covers JS/TS/JSON/HTML/CSS/Markdown/XML/SVG and falls 
 });
 
 test('model URIs are isolated, non-filesystem, and safe for special characters', () => {
-  const uri = buildArtifactModelUri('../../etc/passwd?a=1.2', 'typescript', 'react');
+  const uri = buildArtifactModelUri(
+    '../../etc/passwd?a=1.2',
+    'typescript',
+    'react'
+  );
   assert.match(uri, /^inmemory:\/\/libre-webui-artifacts\//);
   assert.ok(!uri.includes('..'));
   assert.ok(uri.endsWith('.tsx'));
@@ -140,12 +156,25 @@ test('edit, apply, revert, reset, and reopen draft lifecycle works cleanly', () 
 
   drafts = resetArtifactDraft(drafts, artifact);
   assert.equal('art-1' in drafts, false);
-  assert.equal(getArtifactDraftState(drafts, artifact).draftContent, '<h1>Orig</h1>');
+  assert.equal(
+    getArtifactDraftState(drafts, artifact).draftContent,
+    '<h1>Orig</h1>'
+  );
 });
 
 test('unsaved edits are isolated across artifact switching and preserved on reopen', () => {
-  const a1 = { id: 'a1', type: 'code' as const, title: 'One', content: 'const a = 1;' };
-  const a2 = { id: 'a2', type: 'code' as const, title: 'Two', content: 'const b = 2;' };
+  const a1 = {
+    id: 'a1',
+    type: 'code' as const,
+    title: 'One',
+    content: 'const a = 1;',
+  };
+  const a2 = {
+    id: 'a2',
+    type: 'code' as const,
+    title: 'Two',
+    content: 'const b = 2;',
+  };
 
   let drafts: ArtifactDraftMap = {};
   drafts = updateArtifactDraft(drafts, a1, 'const a = 99;');
@@ -154,7 +183,10 @@ test('unsaved edits are isolated across artifact switching and preserved on reop
 
   // Updated base content resets stale draft automatically.
   const a1Updated = { ...a1, content: 'const a = 3;' };
-  assert.equal(getArtifactDraftState(drafts, a1Updated).draftContent, 'const a = 3;');
+  assert.equal(
+    getArtifactDraftState(drafts, a1Updated).draftContent,
+    'const a = 3;'
+  );
 });
 
 test('large-file safeguards downgrade rich features and fall back to read-only past limit', () => {
@@ -163,7 +195,10 @@ test('large-file safeguards downgrade rich features and fall back to read-only p
   const overBytes = 'a'.repeat(LARGE_LITE_BYTE_LIMIT + 1);
   assert.equal(getArtifactEditorProfile(overBytes).mode, 'large-lite');
 
-  const overLines = Array.from({ length: LARGE_LITE_LINE_LIMIT + 1 }, () => 'x').join('\n');
+  const overLines = Array.from(
+    { length: LARGE_LITE_LINE_LIMIT + 1 },
+    () => 'x'
+  ).join('\n');
   assert.equal(getArtifactEditorProfile(overLines).mode, 'large-lite');
 
   const huge = 'a'.repeat(READONLY_BYTE_LIMIT + 1);
@@ -209,13 +244,19 @@ test('Monaco wrapper, panel, and lightweight renderer preserve architecture & se
 test('built frontend excludes Monaco from initial index.html and isolates lazy workers', () => {
   const distDir = path.join(frontendDir, 'dist');
   const indexHtml = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8');
-  assert.doesNotMatch(indexHtml, /monaco|editor\.worker|ts\.worker|editor\.api/i);
+  assert.doesNotMatch(
+    indexHtml,
+    /monaco|editor\.worker|ts\.worker|editor\.api/i
+  );
 
   const assetsDir = path.join(distDir, 'assets');
   const workers = fs
     .readdirSync(assetsDir)
     .filter(name => /\.worker-.*\.js$/.test(name));
-  assert.ok(workers.length >= 5, `expected >= 5 workers, found ${workers.length}`);
+  assert.ok(
+    workers.length >= 5,
+    `expected >= 5 workers, found ${workers.length}`
+  );
   for (const worker of workers) {
     const code = fs.readFileSync(path.join(assetsDir, worker), 'utf8');
     new vm.Script(code, { filename: worker });

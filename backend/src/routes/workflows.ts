@@ -105,10 +105,7 @@ router.get('/runs', async (req: AuthenticatedRequest, res) => {
 
 router.get('/runs/:runId', async (req: AuthenticatedRequest, res) => {
   try {
-    const run = await getWorkflowRun(
-      userIdOf(req),
-      req.params.runId as string
-    );
+    const run = await getWorkflowRun(userIdOf(req), req.params.runId as string);
     if (!run) return notFound(res, 'Workflow run');
     res.json({ success: true, data: run } as ApiResponse);
   } catch (error) {
@@ -156,10 +153,7 @@ router.post('/runs/:runId/approve', async (req: AuthenticatedRequest, res) => {
 
 router.get('/:id', async (req: AuthenticatedRequest, res) => {
   try {
-    const workflow = await getWorkflow(
-      userIdOf(req),
-      req.params.id as string
-    );
+    const workflow = await getWorkflow(userIdOf(req), req.params.id as string);
     if (!workflow) return notFound(res);
     res.json({ success: true, data: workflow } as ApiResponse);
   } catch (error) {

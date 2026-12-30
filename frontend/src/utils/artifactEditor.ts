@@ -30,9 +30,7 @@ export type SupportedArtifactEditorLanguage =
   | 'plaintext';
 
 export type ArtifactEditorProfileMode =
-  | 'normal'
-  | 'large-lite'
-  | 'readonly-fallback';
+  'normal' | 'large-lite' | 'readonly-fallback';
 
 export interface ArtifactEditorProfile {
   mode: ArtifactEditorProfileMode;
@@ -179,10 +177,7 @@ export function getArtifactEditorProfile(
       lineCount,
     };
   }
-  if (
-    byteLength > LARGE_LITE_BYTE_LIMIT ||
-    lineCount > LARGE_LITE_LINE_LIMIT
-  ) {
+  if (byteLength > LARGE_LITE_BYTE_LIMIT || lineCount > LARGE_LITE_LINE_LIMIT) {
     return {
       mode: 'large-lite',
       byteLength,

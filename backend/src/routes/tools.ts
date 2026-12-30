@@ -88,6 +88,10 @@ import {
   executeRegistryTool,
   queryToolExecutionAudits,
 } from '../services/toolRegistryService.js';
+import {
+  getCustomAgent,
+  type AgentPermissionMode,
+} from '../services/customAgentService.js';
 import type { ToolServer } from '../types/tools.js';
 
 const router = express.Router();
@@ -702,6 +706,19 @@ router.get('/registry', async (req: AuthenticatedRequest, res) => {
   }
 });
 
+const PERMISSION_MODE_STRICTNESS: Record<AgentPermissionMode, number> = {
+  auto_safe: 0,
+  ask: 1,
+  restricted: 2,
+};
+
+function stricterPermissionMode(
+  a: AgentPermissionMode,
+  b: AgentPermissionMode
+): AgentPermissionMode {
+  return PERMISSION_MODE_STRICTNESS[a] >= PERMISSION_MODE_STRICTNESS[b] ? a : b;
+}
+
 router.post('/registry/execute', async (req: AuthenticatedRequest, res) => {
   try {
     const actor = actorOf(req);
@@ -723,12 +740,37 @@ router.post('/registry/execute', async (req: AuthenticatedRequest, res) => {
       body.args && typeof body.args === 'object' && !Array.isArray(body.args)
         ? (body.args as Record<string, unknown>)
         : {};
-    const mode =
+    const requestedMode: AgentPermissionMode | null =
       body.permissionMode === 'restricted' ||
       body.permissionMode === 'auto_safe' ||
       body.permissionMode === 'ask'
         ? body.permissionMode
-        : 'ask';
+        : null;
+
+    const agentId =
+      typeof body.agentId === 'string' && body.agentId.trim()
+        ? body.agentId.trim()
+        : undefined;
+
+    let agent = null;
+    if (agentId) {
+      agent = await getCustomAgent(actor.userId, agentId);
+      if (!agent) {
+        return notFound(res);
+      }
+      if (!agent.enabled) {
+        throw new ResourcePolicyError('Custom agent is disabled', 403);
+      }
+    }
+
+    let mode: AgentPermissionMode = requestedMode ?? 'ask';
+    if (agent) {
+      mode = requestedMode
+        ? stricterPermissionMode(requestedMode, agent.permissionMode)
+        : agent.permissionMode;
+    } else if (actor.role !== 'admin' && mode === 'auto_safe') {
+      mode = 'ask';
+    }
 
     const result = await executeRegistryTool({
       actor,
@@ -737,8 +779,13 @@ router.post('/registry/execute', async (req: AuthenticatedRequest, res) => {
       ...(typeof body.sessionId === 'string' && body.sessionId.trim()
         ? { sessionId: body.sessionId.trim() }
         : {}),
-      ...(typeof body.agentId === 'string' && body.agentId.trim()
-        ? { agentId: body.agentId.trim() }
+      ...(agentId ? { agentId } : {}),
+      ...(agent
+        ? {
+            allowedTools: agent.allowedTools,
+            mcpServerIds: agent.mcpServerIds,
+            skillIds: agent.skillIds,
+          }
         : {}),
       permissionMode: mode,
     });

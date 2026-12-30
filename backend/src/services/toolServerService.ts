@@ -1138,8 +1138,7 @@ export async function probeToolServerHealth(
   actor: AuthzActor,
   serverId: string
 ): Promise<
-  | (McpHealthStatus & { serverId: string; kind: ToolServerKind })
-  | null
+  (McpHealthStatus & { serverId: string; kind: ToolServerKind }) | null
 > {
   const server = await getToolServer(serverId);
   if (!server) return null;

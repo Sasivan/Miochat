@@ -380,7 +380,9 @@ function rewriteGeneratedHtml(
   for (const plugin of [
     ...parsed.querySelectorAll('object, embed, applet, frame, frameset'),
   ]) {
-    plugin.replaceWith(note('active plugin element removed from artifact sandbox'));
+    plugin.replaceWith(
+      note('active plugin element removed from artifact sandbox')
+    );
   }
 
   for (const meta of [...parsed.querySelectorAll('meta')]) {
@@ -453,9 +455,7 @@ function rewriteGeneratedHtml(
   }
 
   for (const svgEl of [
-    ...parsed.querySelectorAll(
-      'svg [href], svg [xlink\\:href], svg [src]'
-    ),
+    ...parsed.querySelectorAll('svg [href], svg [xlink\\:href], svg [src]'),
   ]) {
     for (const attr of ['href', 'xlink:href', 'src']) {
       const val = svgEl.getAttribute(attr);

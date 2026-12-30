@@ -15,7 +15,11 @@
  * limitations under the License.
  */
 
+import dns from 'node:dns/promises';
+import type { LookupAddress } from 'node:dns';
+import net from 'node:net';
 import ipaddr from 'ipaddr.js';
+import { Agent } from 'undici';
 
 export class SsrfValidationError extends Error {
   readonly code = 'ERR_SSRF_BLOCKED';
@@ -26,9 +30,14 @@ export class SsrfValidationError extends Error {
   }
 }
 
+export type DnsLookupFn = (
+  hostname: string
+) => Promise<ReadonlyArray<Pick<LookupAddress, 'address' | 'family'>>>;
+
 export interface SsrfGuardOptions {
   allowInsecureHttp?: boolean;
   allowedPrivateHosts?: readonly string[];
+  lookup?: DnsLookupFn;
 }
 
 const ALWAYS_BLOCKED_METADATA_HOSTS = new Set([
@@ -94,9 +103,7 @@ function isAlwaysBlockedMetadataHost(host: string): boolean {
   );
 }
 
-function unwrapIpAddress(
-  host: string
-): ipaddr.IPv4 | ipaddr.IPv6 | null {
+function unwrapIpAddress(host: string): ipaddr.IPv4 | ipaddr.IPv6 | null {
   if (!ipaddr.isValid(host)) return null;
   const parsed = ipaddr.parse(host);
   if (parsed.kind() === 'ipv6') {
@@ -106,6 +113,37 @@ function unwrapIpAddress(
     }
   }
   return parsed;
+}
+
+export function validateResolvedAddress(
+  address: string,
+  originalHost: string,
+  options: SsrfGuardOptions = {}
+): string {
+  const normalizedAddr = normalizeHost(address);
+  const host = normalizeHost(originalHost);
+  const ip = unwrapIpAddress(normalizedAddr);
+  if (!ip) {
+    throw new SsrfValidationError(
+      `Invalid IP resolution "${address}" for host "${originalHost}"`
+    );
+  }
+  const normalizedIp = ip.toNormalizedString();
+  const range = ip.range();
+  if (range === 'linkLocal' || ALWAYS_BLOCKED_METADATA_IPS.has(normalizedIp)) {
+    throw new SsrfValidationError(
+      `Link-local / metadata IP "${normalizedIp}" is unconditionally blocked`
+    );
+  }
+  const allowedHosts = new Set(
+    (options.allowedPrivateHosts ?? []).map(item => normalizeHost(item))
+  );
+  if (BLOCKED_IP_RANGES.has(range) && !allowedHosts.has(host)) {
+    throw new SsrfValidationError(
+      `Private or non-public IP range (${range}) blocked for host "${originalHost}" (${normalizedIp})`
+    );
+  }
+  return normalizedAddr;
 }
 
 export function validateProviderUrl(
@@ -145,24 +183,7 @@ export function validateProviderUrl(
 
   const ip = unwrapIpAddress(host);
   if (ip) {
-    const normalizedIp = ip.toNormalizedString();
-    const range = ip.range();
-    if (
-      range === 'linkLocal' ||
-      ALWAYS_BLOCKED_METADATA_IPS.has(normalizedIp)
-    ) {
-      throw new SsrfValidationError(
-        `Link-local / metadata IP "${normalizedIp}" is unconditionally blocked`
-      );
-    }
-    const allowedHosts = new Set(
-      (options.allowedPrivateHosts ?? []).map(item => normalizeHost(item))
-    );
-    if (BLOCKED_IP_RANGES.has(range) && !allowedHosts.has(host)) {
-      throw new SsrfValidationError(
-        `Private or non-public IP range (${range}) blocked for host "${host}"`
-      );
-    }
+    validateResolvedAddress(host, host, options);
     return url;
   }
 
@@ -181,6 +202,121 @@ export function validateProviderUrl(
   return url;
 }
 
+export async function validateProviderUrlResolved(
+  rawUrl: string,
+  options: SsrfGuardOptions = {}
+): Promise<{ url: URL; addresses: string[] }> {
+  const url = validateProviderUrl(rawUrl, options);
+  const host = normalizeHost(url.hostname);
+  if (net.isIP(host) !== 0 || ipaddr.isValid(host)) {
+    return {
+      url,
+      addresses: [validateResolvedAddress(host, host, options)],
+    };
+  }
+
+  const lookupFn: DnsLookupFn =
+    options.lookup ??
+    (hostname => dns.lookup(hostname, { all: true, verbatim: true }));
+  let records: ReadonlyArray<Pick<LookupAddress, 'address' | 'family'>>;
+  try {
+    records = await lookupFn(host);
+  } catch {
+    throw new SsrfValidationError(
+      `Failed to resolve hostname "${host}" safely`
+    );
+  }
+  if (!records || records.length === 0) {
+    throw new SsrfValidationError(
+      `Hostname "${host}" returned no DNS addresses`
+    );
+  }
+
+  const addresses = records.map(record =>
+    validateResolvedAddress(record.address, host, options)
+  );
+  return { url, addresses };
+}
+
+const dispatcherCache = new Map<string, Agent>();
+
+export function createSsrfSafeDispatcher(
+  options: SsrfGuardOptions = {}
+): Agent {
+  const allowInsecureHttp = options.allowInsecureHttp === true;
+  const allowedPrivateHosts = [...(options.allowedPrivateHosts ?? [])]
+    .map(item => normalizeHost(item))
+    .sort();
+  const key = `${allowInsecureHttp}:${allowedPrivateHosts.join(',')}`;
+  if (!options.lookup) {
+    const existing = dispatcherCache.get(key);
+    if (existing) return existing;
+  }
+
+  const agent = new Agent({
+    connect: {
+      lookup: (hostname, _opts, callback) => {
+        const host = normalizeHost(hostname);
+        if (isAlwaysBlockedMetadataHost(host)) {
+          callback(
+            new SsrfValidationError(
+              `Cloud metadata host "${host}" is unconditionally blocked`
+            ),
+            []
+          );
+          return;
+        }
+        if (net.isIP(host) !== 0 || ipaddr.isValid(host)) {
+          try {
+            const checked = validateResolvedAddress(host, host, options);
+            const family = net.isIPv6(checked) ? 6 : 4;
+            callback(null, [{ address: checked, family }]);
+          } catch (err) {
+            callback(err as Error, []);
+          }
+          return;
+        }
+        const lookupPromise = options.lookup
+          ? options.lookup(host)
+          : dns.lookup(host, { all: true, verbatim: true });
+        void lookupPromise.then(
+          records => {
+            try {
+              if (!records || records.length === 0) {
+                throw new SsrfValidationError(
+                  `Hostname "${host}" returned no DNS addresses`
+                );
+              }
+              const verified = records.map(rec => {
+                const address = validateResolvedAddress(
+                  rec.address,
+                  host,
+                  options
+                );
+                const family = rec.family === 6 || net.isIPv6(address) ? 6 : 4;
+                return { address, family };
+              });
+              callback(null, verified);
+            } catch (err) {
+              callback(err as Error, []);
+            }
+          },
+          err => callback(err as Error, [])
+        );
+      },
+    },
+  });
+
+  if (!options.lookup) {
+    if (dispatcherCache.size >= 64) {
+      const oldest = dispatcherCache.keys().next().value;
+      if (oldest) dispatcherCache.delete(oldest);
+    }
+    dispatcherCache.set(key, agent);
+  }
+  return agent;
+}
+
 export function sanitizeCustomHeaders(
   headers?: Readonly<Record<string, string>>
 ): Record<string, string> {
@@ -189,9 +325,7 @@ export function sanitizeCustomHeaders(
   for (const [rawKey, rawValue] of Object.entries(headers)) {
     const key = rawKey.trim();
     if (!/^[a-zA-Z0-9-]+$/.test(key)) {
-      throw new SsrfValidationError(
-        `Invalid custom header name: "${rawKey}"`
-      );
+      throw new SsrfValidationError(`Invalid custom header name: "${rawKey}"`);
     }
     if (PRIVILEGED_HEADERS.has(key.toLowerCase())) {
       throw new SsrfValidationError(

@@ -24,18 +24,10 @@ import {
 import type { CapabilityFlag, CapabilityName } from './contract.js';
 
 export type CapabilityEvidenceStatus =
-  | 'verified'
-  | 'provider_declared'
-  | 'inferred'
-  | 'unknown'
-  | 'unsupported';
+  'verified' | 'provider_declared' | 'inferred' | 'unknown' | 'unsupported';
 
 export type ModelVerificationStatus =
-  | 'verified'
-  | 'partially_verified'
-  | 'declared'
-  | 'inferred'
-  | 'unverified';
+  'verified' | 'partially_verified' | 'declared' | 'inferred' | 'unverified';
 
 export type TaskCategory =
   | 'general_chat'
@@ -125,8 +117,8 @@ export function isConfirmedSupported(
 ): boolean {
   return Boolean(
     rec &&
-      rec.supported === true &&
-      (rec.status === 'verified' || rec.status === 'provider_declared')
+    rec.supported === true &&
+    (rec.status === 'verified' || rec.status === 'provider_declared')
   );
 }
 
@@ -201,11 +193,13 @@ export function computeTaskFocusScores(input: {
   const caps = input.capabilities;
   const ctx = input.contextWindow ?? 0;
 
-  const isFastName =
-    /\b(flash|mini|nano|lite|8b|7b|3b|fast|instant)\b/i.test(idLower);
+  const isFastName = /\b(flash|mini|nano|lite|8b|7b|3b|fast|instant)\b/i.test(
+    idLower
+  );
   const isCoderName = /\b(code|coder|codestral|devstral)\b/i.test(idLower);
-  const isReasoningName =
-    /\b(r1|reason|thinking|o1|o3|pro|ultra)\b/i.test(idLower);
+  const isReasoningName = /\b(r1|reason|thinking|o1|o3|pro|ultra)\b/i.test(
+    idLower
+  );
 
   const build = (
     category: TaskCategory,
@@ -318,9 +312,7 @@ export function computeTaskFocusScores(input: {
     tool_calling: build(
       'tool_calling',
       tls.score + tlsStruct.score + (txt.hit ? 10 : 0),
-      [tls.confidence, tlsStruct.confidence, txt.confidence].filter(
-        c => c > 0
-      ),
+      [tls.confidence, tlsStruct.confidence, txt.confidence].filter(c => c > 0),
       toolReasons
     ),
     long_context: build(
@@ -515,10 +507,7 @@ export class ModelCapabilityIntelligenceService {
     return this.recomputeDerivedFields(record);
   }
 
-  getRecord(
-    providerId: string,
-    modelId: string
-  ): ModelCapabilityRecord | null {
+  getRecord(providerId: string, modelId: string): ModelCapabilityRecord | null {
     return this.records.get(makeModelKey(providerId, modelId)) ?? null;
   }
 
