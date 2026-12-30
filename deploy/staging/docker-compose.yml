@@ -1,0 +1,162 @@
+name: libre-webui-staging
+
+services:
+  caddy:
+    image: caddy:2.9-alpine
+    container_name: libre-staging-caddy
+    restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    pids_limit: ${CADDY_PIDS_LIMIT:-128}
+    mem_limit: ${CADDY_MEMORY_LIMIT:-256m}
+    cpus: ${CADDY_CPU_LIMIT:-0.5}
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    environment:
+      STAGING_DOMAIN: ${STAGING_DOMAIN:?set STAGING_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_staging_data:/data
+      - caddy_staging_config:/config
+    networks:
+      - edge
+      - internal
+    depends_on:
+      libre-webui:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:2019/config/']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: '3'
+
+  libre-webui:
+    image: ${LIBRE_WEBUI_IMAGE:-librewebui/libre-webui:v0.47.0}
+    container_name: libre-staging-app
+    restart: unless-stopped
+    stop_grace_period: 20s
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=256m
+      - /app/temp:rw,nosuid,nodev,noexec,size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: ${LIBRE_WEBUI_PIDS_LIMIT:-256}
+    mem_limit: ${LIBRE_WEBUI_MEMORY_LIMIT:-1536m}
+    cpus: ${LIBRE_WEBUI_CPU_LIMIT:-1.5}
+    environment:
+      NODE_ENV: production
+      SERVE_FRONTEND: 'true'
+      DOCKER_ENV: 'true'
+      WEBUI_HOST: 0.0.0.0
+      PORT: '3001'
+      BASE_URL: ${BASE_URL:?set BASE_URL}
+      CORS_ORIGIN: ${CORS_ORIGIN:?set CORS_ORIGIN}
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      ENABLE_SIGNUP: ${ENABLE_SIGNUP:-false}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?set ENCRYPTION_KEY}
+      DATA_DIR: /app/backend/data
+      PLATFORM_PREFLIGHT_TMP_DIR: /app/backend/temp/preflight
+      LIBRE_PLATFORM_MODE: ${LIBRE_PLATFORM_MODE:-solo}
+      DATABASE_BACKEND: ${DATABASE_BACKEND:-sqlite}
+      BLOB_STORE_BACKEND: ${BLOB_STORE_BACKEND:-local}
+      BLOB_QUOTA_BYTES_PER_USER: ${BLOB_QUOTA_BYTES_PER_USER:-1073741824}
+      BLOB_QUOTA_RESERVATION_TTL_MS: ${BLOB_QUOTA_RESERVATION_TTL_MS:-3600000}
+      VECTOR_STORE_BACKEND: ${VECTOR_STORE_BACKEND:-embedded}
+      COORDINATION_BACKEND: ${COORDINATION_BACKEND:-local}
+      JOB_WORKER_MODE: ${JOB_WORKER_MODE:-embedded}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OLLAMA_TIMEOUT: ${OLLAMA_TIMEOUT:-300000}
+      OLLAMA_LONG_OPERATION_TIMEOUT: ${OLLAMA_LONG_OPERATION_TIMEOUT:-900000}
+      # Fail-closed defaults — never mount /var/run/docker.sock here.
+      WORK_EXECUTION_ENABLED: ${WORK_EXECUTION_ENABLED:-false}
+      WORK_ISOLATION_MODE: ${WORK_ISOLATION_MODE:-disabled}
+      FUSION_ENABLED: ${FUSION_ENABLED:-false}
+    volumes:
+      - libre_staging_data:/app/backend/data
+      - libre_staging_temp:/app/backend/temp
+    # Internal-only: reachable exclusively by Caddy on the internal bridge.
+    expose:
+      - '3001'
+    networks:
+      - internal
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - fetch('http://127.0.0.1:3001/health/ready').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: '3'
+
+  # Optional local inference (enable with: --profile ollama on hosts with >= 8 GB RAM)
+  ollama:
+    profiles: ['ollama']
+    image: ollama/ollama:latest
+    container_name: libre-staging-ollama
+    restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: ${OLLAMA_PIDS_LIMIT:-512}
+    mem_limit: ${OLLAMA_MEMORY_LIMIT:-6g}
+    cpus: ${OLLAMA_CPU_LIMIT:-2}
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+    volumes:
+      - ollama_staging_data:/root/.ollama
+    expose:
+      - '11434'
+    networks:
+      - internal
+    healthcheck:
+      test: ['CMD', 'ollama', 'list']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: '3'
+
+networks:
+  edge:
+    driver: bridge
+  internal:
+    driver: bridge
+    internal: true
+
+volumes:
+  caddy_staging_data:
+  caddy_staging_config:
+  libre_staging_data:
+  libre_staging_temp:
+  ollama_staging_data:

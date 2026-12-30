@@ -1,0 +1,6 @@
+{
+  "name": "AI Workspace — Stage 0 Foundation",
+  "description": "Stage 0 architecture blueprint, open-source reuse matrix, provider contracts, security/cost models, attribution records, and repository initialization guide built on Libre WebUI v0.47.0.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

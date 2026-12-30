@@ -1,0 +1,84 @@
+{
+	email {$ACME_EMAIL}
+	admin 127.0.0.1:2019
+}
+
+{$STAGING_DOMAIN} {
+	# Compress text responses while preserving SSE streaming below
+	encode zstd gzip
+
+	# Match backend max multipart payload (50 MiB media/archive + multipart overhead)
+	request_body {
+		max_size 52MB
+	}
+
+	# Baseline transport & framing headers applied globally; sandboxed iframe routes
+	# preserve the authoritative CSP/X-Frame-Options returned by Express.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# Strip sensitive headers from structured JSON access logs
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+				resp_headers>Set-Cookie delete
+			}
+		}
+	}
+
+	# Authoritative artifact sandbox: do not inject X-Frame-Options DENY
+	handle /api/artifacts/sandbox* {
+		reverse_proxy libre-webui:3001 {
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-Host {host}
+		}
+	}
+
+	# Signed Work preview capabilities (HTTP + WebSocket, backend enforces sandbox)
+	handle /api/work/previews/* {
+		reverse_proxy libre-webui:3001 {
+			flush_interval -1
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-Host {host}
+		}
+	}
+
+	# WebSockets & streaming API endpoints (SSE: flush_interval -1)
+	handle /ws* {
+		reverse_proxy libre-webui:3001 {
+			flush_interval -1
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-Host {host}
+		}
+	}
+
+	handle /api/* {
+		reverse_proxy libre-webui:3001 {
+			flush_interval -1
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-Host {host}
+			transport http {
+				read_timeout 300s
+				write_timeout 300s
+			}
+		}
+	}
+
+	# SPA shell & static assets (backend sets immutable cache for hashed bundles
+	# and no-cache for index.html)
+	handle {
+		header X-Frame-Options "DENY"
+		reverse_proxy libre-webui:3001 {
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-Host {host}
+		}
+	}
+}

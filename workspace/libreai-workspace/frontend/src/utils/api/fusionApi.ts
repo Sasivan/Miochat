@@ -1,0 +1,113 @@
+/*
+ * Libre WebUI
+ * Copyright (C) 2025 Kroonen AI, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at:
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import type {
+  ApiResponse,
+  CapabilityName,
+  FusionAvailability,
+  FusionEstimateResult,
+  FusionExecutionRecord,
+} from '@/types';
+import { isDemoMode } from '@/utils/demoMode';
+import { api, createDemoResponse } from './client';
+
+export interface FusionEstimateRequest {
+  prompt: string;
+  modelKeys: string[];
+  synthesisModelKey: string;
+  requiredCapabilities?: CapabilityName[];
+  concurrency?: number;
+  timeoutMs?: number;
+}
+
+export interface FusionExecuteRequest {
+  estimateId: string;
+  confirmationToken: string;
+  explicitOptIn: boolean;
+  confirmQuotaConsumption: boolean;
+  prompt: string;
+}
+
+export const fusionApi = {
+  getAvailability: async (): Promise<ApiResponse<FusionAvailability>> => {
+    if (isDemoMode()) {
+      return createDemoResponse<FusionAvailability>({
+        enabled: false,
+        requiresExplicitOptIn: true,
+        automaticRoutingEnabled: false,
+        limits: {
+          minModels: 2,
+          maxModels: 5,
+          maxPromptChars: 16000,
+          defaultConcurrency: 3,
+          maxConcurrency: 5,
+          minTimeoutMs: 1000,
+          maxTimeoutMs: 60000,
+          defaultTimeoutMs: 20000,
+          estimateTtlMs: 300000,
+        },
+        quotaWarning: 'Multi-model fusion is disabled in demo mode.',
+        quotaStatus: 'unknown',
+        models: [],
+      });
+    }
+    const response = await api.get('/fusion/availability');
+    return response.data;
+  },
+
+  estimate: async (
+    request: FusionEstimateRequest
+  ): Promise<ApiResponse<FusionEstimateResult>> => {
+    const response = await api.post('/fusion/estimate', request);
+    return response.data;
+  },
+
+  execute: async (
+    request: FusionExecuteRequest
+  ): Promise<ApiResponse<FusionExecutionRecord>> => {
+    const response = await api.post('/fusion/execute', request);
+    return response.data;
+  },
+
+  listExecutions: async (): Promise<ApiResponse<FusionExecutionRecord[]>> => {
+    if (isDemoMode()) {
+      return createDemoResponse<FusionExecutionRecord[]>([]);
+    }
+    const response = await api.get('/fusion/executions');
+    return response.data;
+  },
+
+  getExecution: async (
+    executionId: string
+  ): Promise<ApiResponse<FusionExecutionRecord>> => {
+    const response = await api.get(
+      `/fusion/executions/${encodeURIComponent(executionId)}`
+    );
+    return response.data;
+  },
+
+  cancelExecution: async (
+    executionId: string
+  ): Promise<ApiResponse<{ cancelled: boolean }>> => {
+    const response = await api.post(
+      `/fusion/executions/${encodeURIComponent(executionId)}/cancel`
+    );
+    return response.data;
+  },
+};
+
+export default fusionApi;

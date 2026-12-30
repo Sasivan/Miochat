@@ -1,0 +1,382 @@
+/*
+ * Libre WebUI
+ * Copyright (C) 2025 Kroonen AI, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at:
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import type { ChatMessage, ChatSession, Plugin } from '../../types/index.js';
+import { resolvePluginApiConfig } from '../../utils/pluginValidation.js';
+import {
+  createNvidiaAdapter,
+  GeminiNativeAdapter,
+  OpenAICompatibleAdapter,
+} from './adapters.js';
+import {
+  GatewayChatBridge,
+  type GatewayConversationStore,
+  type GatewayTurnInput,
+} from './chatBridge.js';
+import { ModelCapabilityRegistry } from './capabilityRegistry.js';
+import {
+  GatewayProviderError,
+  sanitizeErrorMessage,
+  type CapabilityName,
+  type ProviderAdapter,
+  type ProviderAuthConfig,
+} from './contract.js';
+import { ExplainableRouter } from './router.js';
+
+export type PluginVariablesRecord = Record<string, string | number | boolean>;
+
+export interface GatewayRouteDependencies {
+  getSession(sessionId: string, userId: string): Promise<ChatSession | null>;
+  addMessage(
+    sessionId: string,
+    message: Omit<ChatMessage, 'id' | 'timestamp'>,
+    userId: string,
+    options?: { assertPersistenceAllowed?: () => void }
+  ): Promise<ChatMessage | null>;
+  getGatewayPluginContext(
+    plugin: Plugin,
+    userId?: string
+  ): Promise<{ apiKey: string | null; variables: PluginVariablesRecord }>;
+}
+
+const sharedBridge = new GatewayChatBridge();
+const sharedRouter = new ExplainableRouter();
+
+function isLoopbackOrPrivateAllowedHost(endpointUrl: string): {
+  allowInsecureHttp: boolean;
+  allowedPrivateHosts: string[];
+} {
+  try {
+    const parsed = new URL(endpointUrl);
+    const host = parsed.hostname.toLowerCase();
+    const isLocal =
+      host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    return {
+      allowInsecureHttp: isLocal && parsed.protocol === 'http:',
+      allowedPrivateHosts: isLocal ? [host] : [],
+    };
+  } catch {
+    return { allowInsecureHttp: false, allowedPrivateHosts: [] };
+  }
+}
+
+function buildAuthConfig(plugin: Plugin): ProviderAuthConfig {
+  const headerName = plugin.auth?.header || 'Authorization';
+  const prefix = plugin.auth?.prefix ?? 'Bearer ';
+  if (headerName.toLowerCase() === 'authorization' && /^bearer/i.test(prefix)) {
+    return {
+      mode: 'bearer',
+      secretRef: plugin.auth?.key_env || plugin.id,
+    };
+  }
+  return {
+    mode: 'header',
+    headerName,
+    secretRef: plugin.auth?.key_env || plugin.id,
+  };
+}
+
+export function resolveGatewayAdapterForPlugin(
+  plugin: Plugin,
+  variables: PluginVariablesRecord = {}
+): ProviderAdapter | null {
+  const resolved = resolvePluginApiConfig(plugin, variables);
+  const endpoint = resolved.endpoint || plugin.endpoint;
+
+  // Exclude OAuth/Codex and native Anthropic/Responses paths so upstream handles them
+  if (
+    plugin.id === 'codex-oauth' ||
+    plugin.id === 'anthropic' ||
+    endpoint.includes('chatgpt.com') ||
+    endpoint.includes('api.anthropic.com')
+  ) {
+    return null;
+  }
+
+  const hostPolicy = isLoopbackOrPrivateAllowedHost(endpoint);
+  if (plugin.id === 'gemini') {
+    const baseUrl = endpoint.includes('/models')
+      ? endpoint.replace(/\/models\/.*$/, '')
+      : endpoint;
+    return new GeminiNativeAdapter({
+      id: plugin.id,
+      name: plugin.name,
+      protocol: 'gemini-native',
+      baseUrl,
+      auth: {
+        mode: 'header',
+        headerName: plugin.auth?.header || 'x-goog-api-key',
+        secretRef: plugin.auth?.key_env || 'GEMINI_API_KEY',
+      },
+      ...hostPolicy,
+    });
+  }
+
+  if (plugin.id === 'nvidia') {
+    const baseUrl = endpoint.replace(/\/chat\/completions\/?$/, '');
+    return createNvidiaAdapter({
+      id: plugin.id,
+      name: plugin.name,
+      baseUrl,
+      auth: buildAuthConfig(plugin),
+      ...hostPolicy,
+    });
+  }
+
+  if (resolved.apiMode === 'chat_completions') {
+    const chatPath = '/chat/completions';
+    const baseUrl = endpoint.endsWith(chatPath)
+      ? endpoint.slice(0, -chatPath.length)
+      : endpoint;
+    return new OpenAICompatibleAdapter({
+      id: plugin.id,
+      name: plugin.name,
+      protocol: 'openai-compatible',
+      baseUrl,
+      chatPath: endpoint.endsWith(chatPath) ? chatPath : '',
+      auth: buildAuthConfig(plugin),
+      ...hostPolicy,
+    });
+  }
+
+  return null;
+}
+
+export function withGatewayRouteTurnLock<T>(
+  sessionId: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  return sharedBridge.withSessionLock(sessionId, fn);
+}
+
+export function stopGatewaySession(sessionId: string): boolean {
+  return sharedBridge.stop(sessionId);
+}
+
+function buildCapabilityRegistryForPlugin(
+  plugin: Plugin,
+  model: string
+): ModelCapabilityRegistry {
+  const registry = new ModelCapabilityRegistry();
+  const caps = (plugin.capabilities ?? {}) as Record<string, unknown>;
+  const hasVision = Boolean(caps.vision);
+  const hasTools = Boolean(caps.tools);
+  const isReasoning = Boolean(plugin.model_reasoning?.[model]);
+  registry.registerManualModel({
+    providerId: plugin.id,
+    modelId: model,
+    capabilities: {
+      text: { supported: true, evidence: 'provider_declared' },
+      streaming: { supported: true, evidence: 'provider_declared' },
+      ...(isReasoning
+        ? { reasoning: { supported: true, evidence: 'provider_declared' } }
+        : {}),
+      ...(hasVision
+        ? { vision: { supported: true, evidence: 'provider_declared' } }
+        : {}),
+      ...(hasTools
+        ? { tools: { supported: true, evidence: 'provider_declared' } }
+        : {}),
+    },
+  });
+  return registry;
+}
+
+function mapGatewayErrorToHttpStatus(err: GatewayProviderError): number {
+  switch (err.details.category) {
+    case 'cancelled':
+      return 499;
+    case 'auth':
+      return err.details.status ?? 401;
+    case 'invalid_request':
+    case 'safety_blocked':
+      return 400;
+    case 'rate_limit':
+    case 'quota':
+      return 429;
+    default:
+      return 502;
+  }
+}
+
+export interface TryExecuteGatewayChatInput {
+  deps: GatewayRouteDependencies;
+  plugin: Plugin;
+  model: string;
+  sessionId: string;
+  userId: string;
+  messages: readonly ChatMessage[];
+  options?: Record<string, unknown>;
+  requiredCapabilities?: readonly CapabilityName[];
+  allowExternalMedia?: boolean;
+  extraProviderMetadata?: Record<string, unknown>;
+  signal?: AbortSignal;
+  assertPersistenceAllowed?: () => void;
+  streamEmit?: (payload: Record<string, unknown>) => Promise<void>;
+}
+
+export type TryExecuteGatewayChatResult =
+  | { handled: false }
+  | {
+      handled: true;
+      cancelled?: boolean;
+      errorStatus?: number;
+      errorMessage?: string;
+      assistantMessage?: ChatMessage;
+    };
+
+export async function tryExecuteGatewayChat(
+  input: TryExecuteGatewayChatInput
+): Promise<TryExecuteGatewayChatResult> {
+  const ctx = await input.deps.getGatewayPluginContext(
+    input.plugin,
+    input.userId
+  );
+  const adapter = resolveGatewayAdapterForPlugin(input.plugin, ctx.variables);
+  if (!adapter) {
+    return { handled: false };
+  }
+
+  const secret =
+    ctx.apiKey ??
+    (input.plugin.auth?.key_env
+      ? process.env[input.plugin.auth.key_env]
+      : undefined);
+  const resolveSecret = () => secret || undefined;
+
+  const store: GatewayConversationStore = {
+    getSession: (sid, uid) => input.deps.getSession(sid, uid),
+    addMessage: (sid, msg, uid) =>
+      input.deps.addMessage(sid, msg, uid, {
+        assertPersistenceAllowed: input.assertPersistenceAllowed,
+      }),
+  };
+
+  const registry = buildCapabilityRegistryForPlugin(input.plugin, input.model);
+  const turnInput: GatewayTurnInput = {
+    sessionId: input.sessionId,
+    userId: input.userId,
+    model: input.model,
+    messages: input.messages,
+    adapter,
+    resolveSecret,
+    temperature:
+      typeof input.options?.temperature === 'number'
+        ? input.options.temperature
+        : undefined,
+    topP:
+      typeof input.options?.top_p === 'number' ? input.options.top_p : undefined,
+    maxTokens:
+      typeof input.options?.max_tokens === 'number'
+        ? input.options.max_tokens
+        : undefined,
+    think: input.options?.think,
+    requiredCapabilities: input.requiredCapabilities,
+    allowExternalMedia: input.allowExternalMedia === true,
+    registry,
+    router: sharedRouter,
+    extraProviderMetadata: input.extraProviderMetadata,
+    signal: input.signal,
+  };
+
+  if (input.streamEmit) {
+    const emit = input.streamEmit;
+    let assistantMessage: ChatMessage | undefined;
+    let sawError = false;
+    let sawCancelled = false;
+    let lastError = '';
+
+    await sharedBridge.runWithStore(store, async () => {
+      for await (const ev of sharedBridge.streamTurn(turnInput)) {
+        if (ev.type === 'warning') {
+          await emit({
+            type: 'warning',
+            compatible: ev.compatible,
+            incompatibleCapabilities: ev.incompatibleCapabilities,
+            warnings: ev.warnings,
+            done: false,
+          });
+        } else if (ev.type === 'chunk') {
+          await emit({
+            type: 'chunk',
+            content: ev.content,
+            done: false,
+          });
+        } else if (ev.type === 'reasoning') {
+          await emit({
+            type: 'reasoning',
+            content: ev.content,
+            done: false,
+          });
+        } else if (ev.type === 'done') {
+          assistantMessage = ev.message;
+          await emit({
+            type: 'done',
+            ...(ev.statistics ? { statistics: ev.statistics } : {}),
+          });
+        } else if (ev.type === 'cancelled') {
+          sawCancelled = true;
+        } else if (ev.type === 'error') {
+          sawError = true;
+          lastError = ev.error;
+          await emit({
+            type: 'error',
+            error: ev.error,
+          });
+        }
+      }
+    });
+
+    return {
+      handled: true,
+      ...(sawCancelled ? { cancelled: true } : {}),
+      ...(sawError ? { errorMessage: lastError, errorStatus: 502 } : {}),
+      ...(assistantMessage ? { assistantMessage } : {}),
+    };
+  }
+
+  try {
+    const result = await sharedBridge.runWithStore(store, () =>
+      sharedBridge.generateTurn(turnInput)
+    );
+    return {
+      handled: true,
+      assistantMessage: result.message,
+    };
+  } catch (error) {
+    if (error instanceof GatewayProviderError) {
+      if (error.details.category === 'cancelled') {
+        return { handled: true, cancelled: true, errorStatus: 499 };
+      }
+      return {
+        handled: true,
+        errorStatus: mapGatewayErrorToHttpStatus(error),
+        errorMessage: sanitizeErrorMessage(error.message, [
+          secret || undefined,
+        ]),
+      };
+    }
+    return {
+      handled: true,
+      errorStatus: 502,
+      errorMessage: sanitizeErrorMessage(
+        error instanceof Error ? error.message : 'Provider execution error',
+        [secret || undefined]
+      ),
+    };
+  }
+}

@@ -1,0 +1,671 @@
+/*
+ * Libre WebUI
+ * Copyright (C) 2025 Kroonen AI, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at:
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import React, { useEffect, useId, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Layers,
+  Loader2,
+  ShieldAlert,
+  Square,
+} from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import toast from 'react-hot-toast';
+import {
+  Button,
+  ModalShell,
+  modalFieldClass,
+  modalLabelClass,
+} from '@/components/ui';
+import { fusionApi } from '@/utils/api';
+import { extractApiError } from '@/utils/gatewayIntelligence';
+import type {
+  FusionAvailability,
+  FusionEstimateResult,
+  FusionExecutionRecord,
+} from '@/types';
+
+interface FusionPanelProps {
+  open?: boolean;
+  initialPrompt?: string;
+  onClose: () => void;
+  onUseSynthesis?: (text: string) => void;
+}
+
+export const FusionPanel: React.FC<FusionPanelProps> = ({
+  open = true,
+  initialPrompt = '',
+  onClose,
+  onUseSynthesis,
+}) => {
+  const { t, i18n } = useTranslation();
+  const titleId = useId();
+  const [availability, setAvailability] = useState<FusionAvailability | null>(
+    null
+  );
+  const [executions, setExecutions] = useState<FusionExecutionRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const [prompt, setPrompt] = useState(initialPrompt);
+  const [selectedModelKeys, setSelectedModelKeys] = useState<string[]>([]);
+  const [synthesisModelKey, setSynthesisModelKey] = useState('');
+
+  const [estimating, setEstimating] = useState(false);
+  const [estimate, setEstimate] = useState<FusionEstimateResult | null>(null);
+  const [explicitOptIn, setExplicitOptIn] = useState(false);
+  const [confirmQuotaConsumption, setConfirmQuotaConsumption] = useState(false);
+
+  const [executing, setExecuting] = useState(false);
+  const [activeExecution, setActiveExecution] =
+    useState<FusionExecutionRecord | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void Promise.allSettled([
+      fusionApi.getAvailability(),
+      fusionApi.listExecutions(),
+    ])
+      .then(([availRes, execRes]) => {
+        if (cancelled) return;
+        if (availRes.status === 'fulfilled' && availRes.value.success && availRes.value.data) {
+          const data = availRes.value.data;
+          setAvailability(data);
+          const readyKeys = data.models
+            .filter(model => model.hasAdapter && !model.inCooldown)
+            .map(model => model.key);
+          if (readyKeys.length >= data.limits.minModels) {
+            setSelectedModelKeys(
+              readyKeys.slice(0, Math.min(2, data.limits.maxModels))
+            );
+          }
+          if (readyKeys.length > 0) {
+            setSynthesisModelKey(readyKeys[0]);
+          }
+        }
+        if (execRes.status === 'fulfilled' && execRes.value.success && execRes.value.data) {
+          setExecutions(execRes.value.data);
+          if (execRes.value.data.length > 0) {
+            setActiveExecution(execRes.value.data[0]);
+          }
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  const clearEstimate = () => {
+    setEstimate(null);
+    setExplicitOptIn(false);
+    setConfirmQuotaConsumption(false);
+  };
+
+  const toggleModelKey = (key: string) => {
+    clearEstimate();
+    setSelectedModelKeys(prev => {
+      if (prev.includes(key)) {
+        return prev.filter(item => item !== key);
+      }
+      const maxModels = availability?.limits.maxModels ?? 5;
+      if (prev.length >= maxModels) return prev;
+      return [...prev, key];
+    });
+  };
+
+  const minModels = availability?.limits.minModels ?? 2;
+  const maxModels = availability?.limits.maxModels ?? 5;
+  const canEstimate =
+    Boolean(availability?.enabled) &&
+    prompt.trim().length > 0 &&
+    selectedModelKeys.length >= minModels &&
+    selectedModelKeys.length <= maxModels &&
+    Boolean(synthesisModelKey) &&
+    !estimating &&
+    !executing;
+
+  const handleEstimate = async () => {
+    if (!canEstimate) return;
+    setEstimating(true);
+    clearEstimate();
+    try {
+      const res = await fusionApi.estimate({
+        prompt: prompt.trim(),
+        modelKeys: selectedModelKeys,
+        synthesisModelKey,
+      });
+      if (!res.success || !res.data) {
+        throw new Error(res.error || 'Estimate failed');
+      }
+      setEstimate(res.data);
+    } catch (error) {
+      toast.error(
+        extractApiError(
+          error,
+          t('chat.fusion.estimateFailed', 'Failed to estimate fusion request')
+        )
+      );
+    } finally {
+      setEstimating(false);
+    }
+  };
+
+  const canExecute =
+    Boolean(estimate) &&
+    explicitOptIn &&
+    confirmQuotaConsumption &&
+    prompt.trim().length > 0 &&
+    !executing;
+
+  const handleExecute = async () => {
+    if (!estimate || !canExecute) return;
+    setExecuting(true);
+    try {
+      const res = await fusionApi.execute({
+        estimateId: estimate.estimateId,
+        confirmationToken: estimate.confirmationToken,
+        explicitOptIn: true,
+        confirmQuotaConsumption: true,
+        prompt: prompt.trim(),
+      });
+      if (!res.success || !res.data) {
+        throw new Error(res.error || 'Execution failed');
+      }
+      const record = res.data;
+      setActiveExecution(record);
+      setExecutions(prev => [
+        record,
+        ...prev.filter(e => e.executionId !== record.executionId),
+      ]);
+      clearEstimate();
+      toast.success(
+        t('chat.fusion.executeSuccess', 'Multi-model fusion completed')
+      );
+    } catch (error) {
+      toast.error(
+        extractApiError(
+          error,
+          t('chat.fusion.executeFailed', 'Failed to execute fusion request')
+        )
+      );
+    } finally {
+      setExecuting(false);
+    }
+  };
+
+  const handleCancelActive = async (executionId: string) => {
+    try {
+      const res = await fusionApi.cancelExecution(executionId);
+      if (res.success && res.data?.cancelled) {
+        const refreshed = await fusionApi
+          .getExecution(executionId)
+          .catch(() => null);
+        if (refreshed?.success && refreshed.data) {
+          const updated = refreshed.data;
+          setActiveExecution(updated);
+          setExecutions(prev =>
+            prev.map(e =>
+              e.executionId === updated.executionId ? updated : e
+            )
+          );
+        } else {
+          setActiveExecution(prev =>
+            prev && prev.executionId === executionId
+              ? { ...prev, status: 'cancelled' }
+              : prev
+          );
+        }
+        toast.success(t('chat.fusion.cancelled', 'Fusion execution cancelled'));
+      }
+    } catch (error) {
+      toast.error(
+        extractApiError(
+          error,
+          t('chat.fusion.cancelFailed', 'Unable to cancel fusion execution')
+        )
+      );
+    }
+  };
+
+  if (!open) return null;
+
+  return (
+    <ModalShell
+      titleId={titleId}
+      testId='fusion-modal'
+      widthClassName='max-w-3xl'
+      title={
+        <span className='inline-flex items-center gap-2'>
+          <Layers className='h-5 w-5 text-primary-600 dark:text-primary-400' />
+          {t('chat.fusion.title', 'Opt-In Multi-Model Fusion')}
+        </span>
+      }
+      subtitle={t(
+        'chat.fusion.subtitle',
+        'Run multiple models in parallel and synthesize a structured comparison. Never triggered automatically.'
+      )}
+      onClose={onClose}
+      footer={
+        <Button type='button' variant='outline' onClick={onClose}>
+          {t('common.close')}
+        </Button>
+      }
+    >
+      {loading ? (
+        <div className='flex items-center justify-center py-8 text-xs text-ink-muted'>
+          <Loader2 className='h-4 w-4 animate-spin me-2' />
+          {t('common.loading', 'Loading...')}
+        </div>
+      ) : (
+        <div className='space-y-4'>
+          {!availability?.enabled && (
+            <div
+              data-testid='fusion-disabled-banner'
+              className='flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-50/70 px-3.5 py-3 text-xs text-amber-900 dark:border-amber-400/25 dark:bg-amber-950/30 dark:text-amber-200'
+            >
+              <ShieldAlert className='mt-0.5 h-4 w-4 shrink-0' />
+              <div className='space-y-0.5'>
+                <p className='font-semibold'>
+                  {t(
+                    'chat.fusion.disabledTitle',
+                    'Multi-Model Fusion is Disabled (Fail-Closed)'
+                  )}
+                </p>
+                <p>
+                  {t(
+                    'chat.fusion.disabledBody',
+                    'Enable FUSION_ENABLED=true on the server to unlock explicit two-step estimate and opt-in fusion execution. Automatic fusion remains disabled.'
+                  )}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {availability?.enabled && (
+            <div className='space-y-4 rounded-xl border border-line p-4'>
+              <div>
+                <label htmlFor='fusion-prompt-input' className={modalLabelClass}>
+                  {t('chat.fusion.promptLabel', 'Fusion Prompt')}
+                </label>
+                <textarea
+                  id='fusion-prompt-input'
+                  data-testid='fusion-prompt-input'
+                  rows={3}
+                  value={prompt}
+                  onChange={event => {
+                    setPrompt(event.target.value);
+                    clearEstimate();
+                  }}
+                  placeholder={t(
+                    'chat.fusion.promptPlaceholder',
+                    'Enter the prompt to evaluate across selected models...'
+                  )}
+                  className={modalFieldClass}
+                />
+              </div>
+
+              <div className='grid gap-4 sm:grid-cols-2'>
+                <div>
+                  <p className={modalLabelClass}>
+                    {t('chat.fusion.proposerModelsLabel', {
+                      min: minModels,
+                      max: maxModels,
+                      defaultValue: `Proposer models (${minModels}–${maxModels})`,
+                    })}
+                  </p>
+                  <div
+                    data-testid='fusion-model-list'
+                    className='max-h-44 overflow-y-auto divide-y divide-line rounded-lg border border-line scrollbar-thin'
+                  >
+                    {availability.models.map(model => {
+                      const checked = selectedModelKeys.includes(model.key);
+                      const modelReady = model.hasAdapter && !model.inCooldown;
+                      const disabled =
+                        !modelReady ||
+                        (!checked && selectedModelKeys.length >= maxModels);
+                      return (
+                        <label
+                          key={model.key}
+                          className={`flex items-start gap-2 px-2.5 py-2 text-xs ${
+                            disabled
+                              ? 'cursor-not-allowed opacity-50'
+                              : 'cursor-pointer hover:bg-interactive-hover'
+                          }`}
+                        >
+                          <input
+                            type='checkbox'
+                            data-testid={`fusion-model-checkbox-${model.key}`}
+                            checked={checked}
+                            disabled={disabled}
+                            onChange={() => toggleModelKey(model.key)}
+                            className='mt-0.5'
+                          />
+                          <div className='min-w-0 flex-1'>
+                            <div className='truncate font-medium text-ink'>
+                              {model.modelId}
+                            </div>
+                            <div className='truncate text-[11px] tabular-nums text-ink-muted'>
+                              {model.providerId} · {model.verificationStatus}
+                              {model.inCooldown
+                                ? ` · ${t('chat.routing.cooldownActive', 'Cooldown active')}`
+                                : !model.hasAdapter
+                                  ? ` · ${t('evaluations.harness.unavailable', 'Unavailable')}`
+                                  : ''}
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className='space-y-3'>
+                  <div>
+                    <label
+                      htmlFor='fusion-synthesis-select'
+                      className={modalLabelClass}
+                    >
+                      {t('chat.fusion.synthesisModelLabel', 'Synthesis model')}
+                    </label>
+                    <select
+                      id='fusion-synthesis-select'
+                      data-testid='fusion-synthesis-select'
+                      value={synthesisModelKey}
+                      onChange={event => {
+                        setSynthesisModelKey(event.target.value);
+                        clearEstimate();
+                      }}
+                      className={modalFieldClass}
+                    >
+                      <option value=''>—</option>
+                      {availability.models
+                        .filter(model => model.hasAdapter && !model.inCooldown)
+                        .map(model => (
+                          <option key={`synth-${model.key}`} value={model.key}>
+                            {model.modelId} ({model.providerId})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+
+                  <div className='pt-1'>
+                    <Button
+                      type='button'
+                      data-testid='fusion-estimate-btn'
+                      disabled={!canEstimate}
+                      onClick={() => void handleEstimate()}
+                    >
+                      {estimating && (
+                        <Loader2 className='me-1.5 h-4 w-4 animate-spin' />
+                      )}
+                      {t(
+                        'chat.fusion.estimateButton',
+                        'Step 1: Estimate Requests & Token'
+                      )}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+
+              {estimate && (
+                <div
+                  data-testid='fusion-estimate-card'
+                  className='space-y-3 rounded-xl border border-amber-500/30 bg-amber-50/40 p-3.5 text-xs dark:border-amber-400/25 dark:bg-amber-950/20'
+                >
+                  <div className='flex flex-wrap items-center justify-between gap-2 font-medium text-ink tabular-nums'>
+                    <span>
+                      {t('chat.fusion.estimatedRequests', {
+                        count: estimate.estimatedRequestCount,
+                        defaultValue: `Estimated requests: ${estimate.estimatedRequestCount} (proposers + synthesis)`,
+                      })}
+                    </span>
+                    <span className='text-ink-muted'>
+                      {t('chat.fusion.quotaLabel', 'Quota')}:{' '}
+                      {estimate.quotaStatus} ·{' '}
+                      {t('chat.fusion.costLabel', 'Cost')}:{' '}
+                      {estimate.estimatedCostUsd === null
+                        ? t('chat.fusion.costUnknown', 'Unknown (unmetered)')
+                        : `$${estimate.estimatedCostUsd.toFixed(4)}`}
+                    </span>
+                  </div>
+                  <p className='text-amber-800 dark:text-amber-200'>
+                    <AlertTriangle className='me-1 inline h-3.5 w-3.5' />
+                    {estimate.quotaWarning}
+                  </p>
+                  <p className='text-[11px] tabular-nums text-ink-muted'>
+                    {t('chat.fusion.expiresAt', 'Estimate expires')}:{' '}
+                    {new Intl.DateTimeFormat(i18n.language, {
+                      timeStyle: 'medium',
+                    }).format(new Date(estimate.expiresAt))}
+                  </p>
+
+                  <div className='space-y-2 border-t border-line pt-2.5'>
+                    <label className='flex items-start gap-2 cursor-pointer text-ink'>
+                      <input
+                        type='checkbox'
+                        data-testid='fusion-opt-in-checkbox'
+                        checked={explicitOptIn}
+                        onChange={event =>
+                          setExplicitOptIn(event.target.checked)
+                        }
+                        className='mt-0.5'
+                      />
+                      <span>
+                        {t(
+                          'chat.fusion.confirmOptIn',
+                          'I explicitly opt in to running multiple models and a synthesis step for this prompt.'
+                        )}
+                      </span>
+                    </label>
+                    <label className='flex items-start gap-2 cursor-pointer text-ink'>
+                      <input
+                        type='checkbox'
+                        data-testid='fusion-quota-checkbox'
+                        checked={confirmQuotaConsumption}
+                        onChange={event =>
+                          setConfirmQuotaConsumption(event.target.checked)
+                        }
+                        className='mt-0.5'
+                      />
+                      <span>
+                        {t(
+                          'chat.fusion.confirmQuota',
+                          'I understand this will consume quota across the selected provider models.'
+                        )}
+                      </span>
+                    </label>
+                  </div>
+
+                  <Button
+                    type='button'
+                    data-testid='fusion-execute-btn'
+                    disabled={!canExecute}
+                    onClick={() => void handleExecute()}
+                  >
+                    {executing ? (
+                      <Loader2 className='me-1.5 h-4 w-4 animate-spin' />
+                    ) : (
+                      <CheckCircle2 className='me-1.5 h-4 w-4' />
+                    )}
+                    {t(
+                      'chat.fusion.executeButton',
+                      'Step 2: Execute Multi-Model Fusion'
+                    )}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeExecution && (
+            <div
+              data-testid='fusion-execution-result'
+              className='space-y-3 rounded-xl border border-line p-4 text-xs'
+            >
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <div className='font-medium text-ink tabular-nums'>
+                  {t('chat.fusion.executionStatus', 'Execution')}:{' '}
+                  {activeExecution.status} ·{' '}
+                  {activeExecution.proposerResponses.length}{' '}
+                  {t('chat.fusion.proposersCount', 'proposers')}
+                </div>
+                <div className='flex items-center gap-2'>
+                  {executing && (
+                    <Button
+                      type='button'
+                      size='sm'
+                      variant='outline'
+                      onClick={() =>
+                        void handleCancelActive(activeExecution.executionId)
+                      }
+                    >
+                      <Square className='me-1 h-3 w-3' />
+                      {t('common.cancel')}
+                    </Button>
+                  )}
+                  {onUseSynthesis && activeExecution.synthesis?.content && (
+                    <Button
+                      type='button'
+                      size='sm'
+                      variant='outline'
+                      data-testid='fusion-use-synthesis-btn'
+                      onClick={() => {
+                        const content = activeExecution.synthesis?.content;
+                        if (content) onUseSynthesis(content);
+                        onClose();
+                      }}
+                    >
+                      {t('chat.fusion.insertSynthesis', 'Insert into composer')}
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {activeExecution.comparison && (
+                <div className='space-y-1.5 border-t border-line pt-2.5'>
+                  <p className='font-semibold text-ink'>
+                    {t('chat.fusion.comparisonTitle', 'Structured Comparison')}
+                  </p>
+                  <p className='text-ink-muted'>
+                    {activeExecution.comparison.consensusSummary}
+                  </p>
+                  {activeExecution.comparison.agreements.length > 0 && (
+                    <p className='text-emerald-700 dark:text-emerald-300'>
+                      {t('chat.fusion.agreements', 'Agreements')}:{' '}
+                      {activeExecution.comparison.agreements.join(' · ')}
+                    </p>
+                  )}
+                  {activeExecution.comparison.contradictions.length > 0 && (
+                    <p className='text-amber-700 dark:text-amber-300'>
+                      {t('chat.fusion.contradictions', 'Contradictions')}:{' '}
+                      {activeExecution.comparison.contradictions.join(' · ')}
+                    </p>
+                  )}
+                  {activeExecution.comparison.omissions.length > 0 && (
+                    <p className='text-ink-muted'>
+                      {t('chat.fusion.omissions', 'Omissions')}:{' '}
+                      {activeExecution.comparison.omissions.join(' · ')}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {activeExecution.synthesis?.content && (
+                <div className='space-y-1 border-t border-line pt-2.5'>
+                  <p className='font-semibold text-ink'>
+                    {t('chat.fusion.synthesisOutputTitle', 'Synthesized Output')}
+                  </p>
+                  <pre
+                    data-testid='fusion-synthesis-output'
+                    className='max-h-56 overflow-y-auto whitespace-pre-wrap rounded-lg border border-line bg-surface-subtle p-3 font-sans text-xs text-ink'
+                  >
+                    {activeExecution.synthesis.content}
+                  </pre>
+                </div>
+              )}
+
+              {activeExecution.proposerResponses.length > 0 && (
+                <div className='space-y-2 border-t border-line pt-2.5'>
+                  <p className='font-semibold text-ink'>
+                    {t('chat.fusion.proposerOutputsTitle', 'Proposer Responses')}
+                  </p>
+                  <div className='divide-y divide-line rounded-lg border border-line'>
+                    {activeExecution.proposerResponses.map(response => (
+                      <div key={response.modelKey} className='p-2.5 space-y-1'>
+                        <div className='flex items-center justify-between gap-2 tabular-nums'>
+                          <span className='font-medium text-ink'>
+                            {response.modelKey}
+                          </span>
+                          <span className='text-ink-muted'>
+                            {response.status} · {response.latencyMs}ms
+                          </span>
+                        </div>
+                        {response.error ? (
+                          <p className='text-red-600 dark:text-red-400'>
+                            {response.error}
+                          </p>
+                        ) : (
+                          <pre className='whitespace-pre-wrap font-sans text-ink-muted'>
+                            {response.content}
+                          </pre>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {executions.length > 1 && (
+            <div className='border-t border-line pt-3 text-xs'>
+              <p className='mb-1.5 font-medium text-ink'>
+                {t('chat.fusion.historyTitle', 'Recent Fusion Executions')}
+              </p>
+              <div className='divide-y divide-line rounded-lg border border-line'>
+                {executions.slice(0, 5).map(exec => (
+                  <button
+                    key={exec.executionId}
+                    type='button'
+                    onClick={() => setActiveExecution(exec)}
+                    className='flex w-full items-center justify-between gap-2 px-3 py-2 text-start hover:bg-interactive-hover tabular-nums'
+                  >
+                    <span className='truncate font-mono text-ink'>
+                      {exec.executionId}
+                    </span>
+                    <span className='shrink-0 text-ink-muted'>
+                      {exec.status} ·{' '}
+                      {new Intl.DateTimeFormat(i18n.language, {
+                        dateStyle: 'short',
+                        timeStyle: 'short',
+                      }).format(new Date(exec.createdAt))}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </ModalShell>
+  );
+};

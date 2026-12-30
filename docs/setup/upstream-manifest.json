@@ -1,0 +1,52 @@
+{
+  "inspectedAt": "2026-12-28T15:45:48Z",
+  "foundation": {
+    "repository": "https://github.com/libre-webui/libre-webui",
+    "release": "v0.47.0",
+    "publishedAt": "2026-12-22T18:35:36Z",
+    "commit": "686b7ee98f1830c1c61d3c714f832732411e38b5",
+    "license": "Apache-2.0",
+    "copyright": "Copyright 2025 Kroonen AI, Inc.",
+    "branch": "main",
+    "nodeEngine": ">=22.22.0",
+    "lockfileVersion": 3,
+    "dryRunResolvedPackages": 1092,
+    "counts": {
+      "frontendFiles": 467,
+      "backendFiles": 394,
+      "routes": 42,
+      "services": 134,
+      "pageEntries": 19,
+      "plugins": 24,
+      "e2eSpecs": 86
+    }
+  },
+  "referenceGateway": {
+    "repository": "https://github.com/Sasivan/Mioai",
+    "commit": "c4de099419b8562d3c1bd04e6b1dce9c81f522bd",
+    "license": "MISSING_NO_LICENSE_FILE",
+    "policy": "concepts-only-no-code-copy"
+  },
+  "stageStatus": {
+    "S0A": "PASS",
+    "S0B": "PASS",
+    "S0C": "PARTIAL"
+  },
+  "environmentNotes": {
+    "nodeVersion": "v22.24.0",
+    "npmVersion": "10.9.9",
+    "dockerInstalled": false,
+    "browserBinaryInstalled": false,
+    "isolatedCloneTested": "/tmp/stage0-verify/libreai-workspace",
+    "npmCiPassed": true,
+    "npmCiPackagesAdded": 961,
+    "buildPassed": true,
+    "adminOnboardingApiPassed": true,
+    "sqliteRestartPersistencePassed": true,
+    "sqliteTables": 84,
+    "dockerSocketRemovedInTemplate": "docs/setup/docker-compose.dev.no-socket.yml",
+    "healthEndpoint": "/health",
+    "liveGeminiCallExecuted": false
+  },
+  "stopAfterStage": 0
+}
