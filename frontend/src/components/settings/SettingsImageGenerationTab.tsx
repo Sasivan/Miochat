@@ -89,17 +89,39 @@ export function SettingsImageGenerationTab({
             </span>
           </div>
         ) : models.length === 0 ? (
-          <div className='rounded-lg border border-yellow-200 bg-yellow-500/10 p-4 dark:border-yellow-800 dark:bg-yellow-900/20'>
-            <div className='flex items-start gap-3'>
-              <ImageIcon className='h-5 w-5 text-yellow-600 dark:text-yellow-400 mt-0.5' />
-              <div>
-                <h4 className='text-sm font-medium text-ink'>
-                  {t('settings.imageGen.noProviders')}
-                </h4>
-                <p className='mt-1 text-sm text-ink-muted'>
-                  {t('settings.imageGen.noProvidersDescription')}
-                </p>
+          <div className='space-y-4'>
+            <div className='rounded-lg border border-yellow-200 bg-yellow-500/10 p-4 dark:border-yellow-800 dark:bg-yellow-900/20'>
+              <div className='flex items-start gap-3'>
+                <ImageIcon className='mt-0.5 h-5 w-5 shrink-0 text-yellow-600 dark:text-yellow-400' />
+                <div>
+                  <h4 className='text-sm font-medium text-ink'>
+                    {t('settings.imageGen.noProviders')}
+                  </h4>
+                  <p className='mt-1 text-sm text-ink-muted'>
+                    {t('settings.imageGen.noProvidersDescription')}
+                  </p>
+                </div>
               </div>
+            </div>
+            <div className='rounded-lg border border-line bg-surface-subtle/50 p-4 text-xs leading-relaxed text-ink-muted'>
+              <p className='font-semibold text-ink'>
+                {t(
+                  'gallery.comfyui.title',
+                  'Optional local setup: ComfyUI (GPL-3.0, free & self-hosted)'
+                )}
+              </p>
+              <p className='mt-1'>
+                {t(
+                  'gallery.comfyui.description',
+                  'Libre WebUI includes an optional local ComfyUI plugin manifest (plugins/comfyui.json) targeting http://localhost:8189/prompt with no API key required. Start ComfyUI locally, activate the ComfyUI plugin in Provider Settings, then enable Image Generation in Settings.'
+                )}
+              </p>
+              <p className='mt-2 text-ink-subtle'>
+                {t(
+                  'gallery.diagnostics.distinction',
+                  'Image Generation creates new images using a connected image provider. To analyze an existing image with a vision model, switch to the Understand tab.'
+                )}
+              </p>
             </div>
           </div>
         ) : (

@@ -28,11 +28,16 @@ import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
 import {
+  ArrowLeft,
   Bot,
   Brain,
   ChevronDown,
   Cloud,
   HardDrive,
+  ImageIcon,
+  Layers,
+  MessageSquare,
+  Scale,
   Search,
   Sparkles,
   Terminal,
@@ -68,6 +73,13 @@ import {
   type ModelNameParts,
 } from '@/utils/modelNames';
 import { useChatStore } from '@/store/chatStore';
+import { usePluginStore } from '@/store/pluginStore';
+import {
+  getModelCapabilityProfile,
+  modelMatchesCapabilityFilter,
+  resolveModelPlugin,
+  type ModelFilterKey,
+} from '@/utils/modelCapabilities';
 import { ModelMark } from '@/components/model-selector/ModelMark';
 import { HuggingFaceModelsTab } from '@/components/model-selector/HuggingFaceModelsTab';
 import { InstalledModelsTab } from '@/components/model-selector/InstalledModelsTab';
@@ -109,6 +121,12 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [activeTab, setActiveTab] = useState<TabType>('installed');
   const [activeSource, setActiveSource] = useState<string>(ALL_SOURCES);
+  const [capabilityFilter, setCapabilityFilter] =
+    useState<ModelFilterKey>('all');
+  const [inspectedModel, setInspectedModel] = useState<OllamaModel | null>(
+    null
+  );
+  const plugins = usePluginStore(state => state.plugins);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const internalTriggerRef = useRef<HTMLButtonElement>(null);
@@ -741,13 +759,31 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     return bits.length > 0 ? bits.join(' · ') : null;
   };
 
+  const hasDecisionModels = useMemo(
+    () => models.some(model => model.isDecision === true),
+    [models]
+  );
+
+  const inspectedProfile = useMemo(() => {
+    if (!inspectedModel) return null;
+    const plugin = resolveModelPlugin(inspectedModel, plugins);
+    return getModelCapabilityProfile(inspectedModel, plugin);
+  }, [inspectedModel, plugins]);
+
   const isSelectedModel = (model: OllamaModel) =>
     getModelValue(model) === selectedModel;
   const matchingSources = sources.map(source => ({
     source,
-    matches: source.models.filter(model =>
-      modelMatchesSearch(model, source, searchTerm, getModelLabel(model))
-    ),
+    matches: source.models.filter(model => {
+      if (
+        !modelMatchesSearch(model, source, searchTerm, getModelLabel(model))
+      ) {
+        return false;
+      }
+      if (capabilityFilter === 'all') return true;
+      const plugin = resolveModelPlugin(model, plugins);
+      return modelMatchesCapabilityFilter(model, capabilityFilter, plugin);
+    }),
   }));
   const showSourceFilter = sources.length > 1;
   const currentSource =
@@ -1027,6 +1063,71 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                   </div>
                 )}
 
+                {tab === 'installed' && (
+                  <div
+                    data-testid='model-selector-mode-strip'
+                    className='mx-4 mb-2.5 flex flex-wrap items-center gap-1.5 border-b border-black/6 pb-2.5 dark:border-white/8 sm:mx-5'
+                    aria-label={t('modelSelector.executionModes', 'Modes')}
+                  >
+                    <button
+                      type='button'
+                      onClick={() => setCapabilityFilter('chat')}
+                      aria-pressed={capabilityFilter === 'chat'}
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors',
+                        capabilityFilter === 'chat'
+                          ? 'border-primary-500/40 bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300'
+                          : 'border-black/8 text-gray-600 hover:bg-gray-100 dark:border-white/10 dark:text-dark-600 dark:hover:bg-dark-200'
+                      )}
+                    >
+                      <MessageSquare className='h-3 w-3' />
+                      {t('modelSelector.modes.chat', 'Chat')}
+                    </button>
+                    {hasDecisionModels && (
+                      <button
+                        type='button'
+                        onClick={() => setCapabilityFilter('decision')}
+                        aria-pressed={capabilityFilter === 'decision'}
+                        className={cn(
+                          'inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors',
+                          capabilityFilter === 'decision'
+                            ? 'border-primary-500/40 bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300'
+                            : 'border-black/8 text-gray-600 hover:bg-gray-100 dark:border-white/10 dark:text-dark-600 dark:hover:bg-dark-200'
+                        )}
+                      >
+                        <Scale className='h-3 w-3' />
+                        {t('modelSelector.modes.decision', 'Decision')}
+                      </button>
+                    )}
+                    <button
+                      type='button'
+                      onClick={() => {
+                        closeSelector(false);
+                        window.dispatchEvent(
+                          new CustomEvent('libre:open-fusion')
+                        );
+                      }}
+                      className='inline-flex items-center gap-1 rounded-lg border border-black/8 px-2 py-1 text-[11px] font-medium text-gray-600 transition-colors hover:bg-gray-100 dark:border-white/10 dark:text-dark-600 dark:hover:bg-dark-200'
+                    >
+                      <Layers className='h-3 w-3' />
+                      {t('modelSelector.modes.fusion', 'Fusion')}
+                    </button>
+                    <button
+                      type='button'
+                      onClick={openGallery}
+                      className='inline-flex items-center gap-1 rounded-lg border border-black/8 px-2 py-1 text-[11px] font-medium text-gray-600 transition-colors hover:bg-gray-100 dark:border-white/10 dark:text-dark-600 dark:hover:bg-dark-200'
+                    >
+                      <ImageIcon className='h-3 w-3' />
+                      {showImageGen
+                        ? t('modelSelector.modes.images', 'Images')
+                        : t(
+                            'modelSelector.modes.imagesSetup',
+                            'Images (setup)'
+                          )}
+                    </button>
+                  </div>
+                )}
+
                 {tab === 'installed' && showSourceFilter && (
                   <ModelSourceFilter
                     sources={sourceChips}
@@ -1034,11 +1135,156 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                     onChange={setActiveSource}
                   />
                 )}
+
+                {tab === 'installed' && !inspectedModel && (
+                  <div
+                    data-testid='model-selector-capability-filters'
+                    className='flex items-center gap-1 overflow-x-auto px-4 pb-2.5 sm:px-5'
+                  >
+                    {(
+                      [
+                        ['all', 'modelsPage.filters.all', 'All'],
+                        ['coding', 'modelsPage.filters.coding', 'Coding'],
+                        [
+                          'reasoning',
+                          'modelsPage.filters.reasoning',
+                          'Reasoning',
+                        ],
+                        ['vision', 'modelsPage.filters.vision', 'Vision'],
+                        [
+                          'embedding',
+                          'modelsPage.filters.embedding',
+                          'Embeddings',
+                        ],
+                        ['local', 'modelsPage.filters.local', 'Local'],
+                        [
+                          'free-inference',
+                          'modelsPage.filters.freeInference',
+                          'Free inference',
+                        ],
+                      ] as const
+                    ).map(([key, labelKey, fallback]) => {
+                      const active = capabilityFilter === key;
+                      return (
+                        <button
+                          key={key}
+                          type='button'
+                          aria-pressed={active}
+                          onClick={() => setCapabilityFilter(key)}
+                          className={cn(
+                            'shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap',
+                            active
+                              ? 'border-gray-900 bg-gray-900 text-white dark:border-white dark:bg-white dark:text-gray-950'
+                              : 'border-black/8 text-gray-500 hover:text-gray-900 dark:border-white/10 dark:text-dark-600 dark:hover:text-gray-100'
+                          )}
+                        >
+                          {t(labelKey, fallback)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
-              {tab === 'installed' && (
+              {tab === 'installed' && inspectedModel && inspectedProfile && (
+                <div
+                  data-testid='model-selector-detail-view'
+                  className='flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-3 sm:px-5'
+                >
+                  <button
+                    type='button'
+                    onClick={() => setInspectedModel(null)}
+                    className='mb-3 inline-flex w-fit items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-gray-600 hover:bg-gray-100 dark:text-dark-600 dark:hover:bg-dark-200'
+                  >
+                    <ArrowLeft className='h-3.5 w-3.5 rtl:rotate-180' />
+                    {t('common.back', 'Back')}
+                  </button>
+                  <h3
+                    dir='ltr'
+                    className='break-all font-mono text-sm font-semibold text-gray-950 dark:text-dark-950'
+                  >
+                    {inspectedModel.name}
+                  </h3>
+                  <p className='mt-0.5 text-xs text-gray-500 dark:text-dark-600'>
+                    {inspectedProfile.providerLabel}
+                  </p>
+                  <dl className='mt-4 space-y-2.5 border-t border-black/6 pt-3 text-xs dark:border-white/8'>
+                    <div className='flex justify-between gap-3'>
+                      <dt className='text-gray-500 dark:text-dark-600'>
+                        {t('modelsPage.detail.availability', 'Availability')}
+                      </dt>
+                      <dd className='font-medium text-gray-900 dark:text-gray-100'>
+                        {inspectedProfile.availability === 'available'
+                          ? t('modelsPage.status.available', 'Available')
+                          : t('modelsPage.status.unavailable', 'Unavailable')}
+                      </dd>
+                    </div>
+                    <div className='flex justify-between gap-3'>
+                      <dt className='text-gray-500 dark:text-dark-600'>
+                        {t('modelsPage.detail.hosting', 'Hosting')}
+                      </dt>
+                      <dd className='font-medium text-gray-900 dark:text-gray-100'>
+                        {inspectedProfile.hosting === 'local'
+                          ? t('modelsPage.hosting.local', 'Local')
+                          : inspectedProfile.hosting === 'remote'
+                            ? t('modelsPage.hosting.remote', 'Remote')
+                            : t('modelsPage.unknown', 'Unknown')}
+                      </dd>
+                    </div>
+                    <div className='flex justify-between gap-3'>
+                      <dt className='text-gray-500 dark:text-dark-600'>
+                        {t('modelsPage.detail.context', 'Context window')}
+                      </dt>
+                      <dd className='font-mono font-medium tabular-nums text-gray-900 dark:text-gray-100'>
+                        {inspectedProfile.contextWindowLabel}
+                      </dd>
+                    </div>
+                    <div className='flex justify-between gap-3'>
+                      <dt className='text-gray-500 dark:text-dark-600'>
+                        {t('modelsPage.detail.tier', 'Inference tier')}
+                      </dt>
+                      <dd className='font-medium text-gray-900 dark:text-gray-100'>
+                        {inspectedProfile.tierLabel}
+                      </dd>
+                    </div>
+                    <div className='flex justify-between gap-3'>
+                      <dt className='text-gray-500 dark:text-dark-600'>
+                        {t('modelsPage.detail.capabilities', 'Capabilities')}
+                      </dt>
+                      <dd className='text-end font-medium text-gray-900 dark:text-gray-100'>
+                        {inspectedProfile.capabilities.join(' · ')}
+                      </dd>
+                    </div>
+                  </dl>
+                  <div className='mt-5 flex gap-2'>
+                    <button
+                      type='button'
+                      onClick={() => {
+                        const value = getModelValue(inspectedModel);
+                        setInspectedModel(null);
+                        handleModelSelect(value);
+                      }}
+                      className='flex-1 rounded-xl bg-gray-950 px-4 py-2 text-xs font-medium text-white hover:opacity-90 dark:bg-white dark:text-gray-950'
+                    >
+                      {t('modelSelector.selectThisModel', 'Select model')}
+                    </button>
+                    <button
+                      type='button'
+                      onClick={() => {
+                        closeSelector(false);
+                        navigate('/models');
+                      }}
+                      className='rounded-xl border border-black/10 px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-100 dark:border-white/15 dark:text-gray-200 dark:hover:bg-dark-200'
+                    >
+                      {t('home.browseModels', 'Browse Models')}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {tab === 'installed' && !inspectedModel && (
                 <InstalledModelsTab
-                  key={currentSource}
+                  key={`${currentSource}:${capabilityFilter}`}
                   groups={visibleGroups}
                   selectedModel={selectedModel}
                   showImageGen={showImageGen && combinedView}
@@ -1049,6 +1295,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                   getModelSubLabel={getRowSubLabel}
                   onExitTop={() => searchInputRef.current?.focus()}
                   onModelSelect={handleModelSelect}
+                  onInspectModel={setInspectedModel}
                   onShowAll={showAllInSource}
                   onOpenGallery={openGallery}
                 />

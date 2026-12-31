@@ -268,6 +268,18 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     findChatModelForSelection(models, sessionSelection)?.isDecision === true;
   const webSearchOffered = webSearchAvailable && !isDecisionModel;
 
+  useEffect(() => {
+    const handleOpenFusion = () => {
+      if (!isPrivateSession && !isDecisionModel) {
+        setFusionOpen(true);
+      }
+    };
+    window.addEventListener('libre:open-fusion', handleOpenFusion);
+    return () => {
+      window.removeEventListener('libre:open-fusion', handleOpenFusion);
+    };
+  }, [isDecisionModel, isPrivateSession]);
+
   // Check if image generation plugins are available
   useEffect(() => {
     let cancelled = false;
@@ -1460,16 +1472,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
                   <div className='min-w-0 flex-1' />
 
-                  {/* Model Selector - Integrated */}
+                  {/* Model Selector - Accessible on both mobile and desktop */}
                   {currentSession && selectorModels.length > 0 && (
-                    <div className='hidden sm:block'>
+                    <div className='min-w-0 max-w-[148px] shrink sm:max-w-[230px]'>
                       <ModelSelector
                         models={selectorModels}
                         selectedModel={sessionModelKey}
                         onModelChange={handleModelOrPersonaChange}
                         getModelValue={chatModelOptionKey}
                         currentPersona={currentPersona}
-                        className='min-w-[150px] max-w-[230px]'
+                        className='w-full min-w-0 sm:min-w-[150px]'
                         compact
                         showImageGen={showImageGeneration}
                       />

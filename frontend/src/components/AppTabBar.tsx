@@ -26,9 +26,11 @@ import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import {
+  BarChart3,
   Bot,
   Briefcase,
   ChartNoAxesCombined,
+  Cpu,
   Ghost,
   GitBranch,
   Home,
@@ -73,6 +75,11 @@ const PAGE_META: Record<string, { icon: IconComponent; labelKey: string }> = {
   '/agents': { icon: Bot, labelKey: 'sidebar.navigation.agents' },
   '/workflows': { icon: GitBranch, labelKey: 'sidebar.navigation.workflows' },
   '/gallery': { icon: Sparkles, labelKey: 'sidebar.navigation.imagine' },
+  '/models': { icon: Cpu, labelKey: 'sidebar.navigation.models' },
+  '/evaluations': {
+    icon: BarChart3,
+    labelKey: 'sidebar.navigation.evaluations',
+  },
   '/strands': { icon: Bot, labelKey: 'sidebar.navigation.strands' },
   '/usage': { icon: ChartNoAxesCombined, labelKey: 'usageAnalytics.title' },
   '/system': { icon: Server, labelKey: 'systemPage.title' },
@@ -497,13 +504,17 @@ export const AppTabBar: React.FC = () => {
         ]
       : []),
     ...[
+      '/models',
+      '/gallery',
+      '/agents',
+      '/workflows',
+      '/artifacts',
       '/channels',
       '/notes',
       '/calendar',
       '/automations',
-      '/agents',
       '/personas',
-      '/gallery',
+      '/evaluations',
     ].map(path => ({
       key: path,
       label: t(PAGE_META[path].labelKey, path.slice(1)),

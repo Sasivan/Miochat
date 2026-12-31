@@ -19,9 +19,14 @@ import express from 'express';
 import rateLimit from '../middleware/sharedRateLimit.js';
 import { authenticate, type AuthenticatedRequest } from '../middleware/auth.js';
 import {
+  ALL_DECISION_ROUTING_MODES,
+  ALL_TASK_CATEGORIES,
   defaultFusionService,
   FusionError,
   type CapabilityName,
+  type DecisionRoutingMode,
+  type PricingTierClassification,
+  type TaskCategory,
 } from '../services/gateway/index.js';
 import { attachDefaultFusionBridge } from '../services/gateway/fusionBridge.js';
 import { getErrorMessage } from '../types/index.js';
@@ -115,6 +120,117 @@ router.get('/availability', async (req: AuthenticatedRequest, res) => {
   }
 });
 
+router.get('/intelligence', async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = actorId(req);
+    const providerId =
+      typeof req.query.providerId === 'string' && req.query.providerId.trim()
+        ? req.query.providerId.trim()
+        : undefined;
+    const rawTask =
+      typeof req.query.taskCategory === 'string'
+        ? req.query.taskCategory.trim()
+        : '';
+    const taskCategory = ALL_TASK_CATEGORIES.includes(rawTask as TaskCategory)
+      ? (rawTask as TaskCategory)
+      : undefined;
+    const rawTier =
+      typeof req.query.pricingTier === 'string'
+        ? req.query.pricingTier.trim()
+        : '';
+    const validTiers = new Set<PricingTierClassification>([
+      'free_hosted',
+      'free_trial',
+      'paid',
+      'local',
+      'open_weight',
+      'unknown',
+    ]);
+    const pricingTier = validTiers.has(rawTier as PricingTierClassification)
+      ? (rawTier as PricingTierClassification)
+      : undefined;
+
+    const records = await defaultFusionService.getIntelligenceSnapshot(userId, {
+      ...(providerId ? { providerId } : {}),
+      ...(taskCategory ? { taskCategory } : {}),
+      ...(pricingTier ? { pricingTier } : {}),
+    });
+    res.json({ success: true, data: records });
+  } catch (error) {
+    handleFusionError(res, error, 'Failed to load model intelligence registry');
+  }
+});
+
+router.post('/plan', (req: AuthenticatedRequest, res) => {
+  try {
+    actorId(req);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+    if (!prompt.trim()) {
+      res.status(400).json({
+        success: false,
+        error: 'prompt is required',
+      });
+      return;
+    }
+    const plan = defaultFusionService.planPrompt(prompt);
+    res.json({ success: true, data: plan });
+  } catch (error) {
+    handleFusionError(res, error, 'Failed to plan task routing');
+  }
+});
+
+router.post('/route', async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = actorId(req);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawMode =
+      typeof body.mode === 'string' ? body.mode.trim() : 'recommended';
+    const mode: DecisionRoutingMode = ALL_DECISION_ROUTING_MODES.includes(
+      rawMode as DecisionRoutingMode
+    )
+      ? (rawMode as DecisionRoutingMode)
+      : 'recommended';
+    const rawTask =
+      typeof body.taskCategory === 'string' ? body.taskCategory.trim() : '';
+    const taskCategory = ALL_TASK_CATEGORIES.includes(rawTask as TaskCategory)
+      ? (rawTask as TaskCategory)
+      : undefined;
+    const outcome = await defaultFusionService.routeDecision(userId, {
+      mode,
+      selectedModelKey:
+        typeof body.selectedModelKey === 'string'
+          ? body.selectedModelKey
+          : undefined,
+      taskCategory,
+      requiredCapabilities: Array.isArray(body.requiredCapabilities)
+        ? body.requiredCapabilities.filter(
+            (c): c is CapabilityName => typeof c === 'string'
+          )
+        : undefined,
+      preferredProviders: Array.isArray(body.preferredProviders)
+        ? body.preferredProviders.filter(
+            (p): p is string => typeof p === 'string'
+          )
+        : undefined,
+      allowedProviders: Array.isArray(body.allowedProviders)
+        ? body.allowedProviders.filter(
+            (p): p is string => typeof p === 'string'
+          )
+        : undefined,
+      includeAllRegisteredProviders:
+        typeof body.includeAllRegisteredProviders === 'boolean'
+          ? body.includeAllRegisteredProviders
+          : undefined,
+      promptSummary:
+        typeof body.promptSummary === 'string' ? body.promptSummary : undefined,
+    });
+    res.json({ success: true, data: outcome });
+  } catch (error) {
+    handleFusionError(res, error, 'Failed to compute routing decision');
+  }
+});
+
 router.post('/estimate', async (req: AuthenticatedRequest, res) => {
   try {
     const userId = actorId(req);
@@ -129,6 +245,10 @@ router.post('/estimate', async (req: AuthenticatedRequest, res) => {
       modelKeys: Array.isArray(body.modelKeys)
         ? body.modelKeys.filter((k): k is string => typeof k === 'string')
         : [],
+      judgeModelKey:
+        typeof body.judgeModelKey === 'string' ? body.judgeModelKey : '',
+      includeJudge:
+        typeof body.includeJudge === 'boolean' ? body.includeJudge : undefined,
       synthesisModelKey:
         typeof body.synthesisModelKey === 'string'
           ? body.synthesisModelKey

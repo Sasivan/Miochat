@@ -1771,32 +1771,59 @@ export default function WorkPage() {
             role={unavailableForConfiguration ? 'alert' : undefined}
             data-testid='work-error-banner'
             className={cn(
-              'flex shrink-0 items-center gap-2 border-b px-4 py-2 text-xs',
+              'shrink-0 border-b px-4 py-2.5 text-xs',
               unavailableForConfiguration
-                ? 'border-error-500/20 bg-error-500/10 text-error-700'
+                ? 'border-error-500/20 bg-error-500/10 text-error-700 dark:text-error-300'
                 : 'border-warning-500/20 bg-warning-500/10 text-ink'
             )}
           >
-            <CircleAlert className='h-4 w-4 shrink-0' />
-            <span dir='auto' className='min-w-0 flex-1'>
-              {unavailableForConfiguration
-                ? capabilities?.reason ||
-                  t('work.runtime.reason', {
-                    defaultValue:
-                      'A Work runtime and an available model provider are required.',
-                  })
-                : error}
-            </span>
-            {error && !unavailableForConfiguration && (
-              <button
-                type='button'
-                className='inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-interactive-hover'
-                onClick={clearError}
-                aria-label={t('common.close')}
-              >
-                <X className='h-4 w-4' />
-              </button>
-            )}
+            <div className='flex items-start gap-2'>
+              <CircleAlert className='mt-0.5 h-4 w-4 shrink-0' />
+              <div className='min-w-0 flex-1'>
+                <p dir='auto'>
+                  {unavailableForConfiguration
+                    ? capabilities?.reason ||
+                      t('work.runtime.reason', {
+                        defaultValue:
+                          'A Work runtime and an available model provider are required.',
+                      })
+                    : error}
+                </p>
+                {unavailableForConfiguration && (
+                  <p className='mt-1 text-[11px] opacity-90'>
+                    {t('work.runtime.prerequisitesSummary', {
+                      defaultValue:
+                        'Work Computer, Terminal, and Browser require an enabled sandbox runtime (Docker or configured host workspace) and an available model provider. Existing Task History remains readable.',
+                    })}{' '}
+                    <button
+                      type='button'
+                      onClick={() =>
+                        window.dispatchEvent(
+                          new CustomEvent('libre:open-settings', {
+                            detail: { tab: 'plugins' },
+                          })
+                        )
+                      }
+                      className='font-medium underline underline-offset-2 outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 rounded-sm'
+                    >
+                      {t('work.runtime.openProviders', {
+                        defaultValue: 'Open Provider Settings',
+                      })}
+                    </button>
+                  </p>
+                )}
+              </div>
+              {error && !unavailableForConfiguration && (
+                <button
+                  type='button'
+                  className='inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-interactive-hover'
+                  onClick={clearError}
+                  aria-label={t('common.close')}
+                >
+                  <X className='h-4 w-4' />
+                </button>
+              )}
+            </div>
           </div>
         )}
 

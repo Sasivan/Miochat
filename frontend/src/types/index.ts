@@ -1457,17 +1457,106 @@ export interface FusionAvailability {
   models: FusionModelEntry[];
 }
 
+export interface FusionTokenUsage {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+}
+
+export interface FusionProviderDiversity {
+  distinctProviders: number;
+  providerIds: string[];
+}
+
+export interface FusionJudgeRubric {
+  correctness: number | null;
+  completeness: number | null;
+  evidence: number | null;
+  logicalConsistency: number | null;
+  taskRelevance: number | null;
+  instructionCompliance: number | null;
+  agreements: string[];
+  contradictions: string[];
+  unsupportedClaims: string[];
+  uniqueFindings: string[];
+  missingInformation: string[];
+  confidence: 'high' | 'medium' | 'low' | 'unknown';
+  uncertainty: string[];
+  summary: string;
+}
+
+export interface FusionJudgeResult {
+  mode: 'model' | 'deterministic_fallback' | 'skipped';
+  status:
+    | 'pending'
+    | 'completed'
+    | 'skipped'
+    | 'failed'
+    | 'timed_out'
+    | 'cancelled'
+    | string;
+  modelKey: string;
+  fallbackUsed: boolean;
+  latencyMs: number | null;
+  usage?: FusionTokenUsage;
+  rubric: FusionJudgeRubric;
+  error?: string;
+}
+
+export interface FusionTaskPlan {
+  taskCategory: string;
+  requiredCapabilities: CapabilityName[];
+  recommendedMode: string;
+  suggestFusion: boolean;
+  complexity: 'simple' | 'moderate' | 'complex';
+  rationale: string[];
+  neverOverridesUserChoice: true;
+}
+
+export interface FusionRouteOutcome {
+  mode: string;
+  policy: string;
+  taskCategory: string;
+  selectedKey: string | null;
+  substituted: boolean;
+  compatible: boolean;
+  decisionEngine: string;
+  upstreamBehavior: string;
+  warnings: string[];
+  reasons: string[];
+  evidence: Record<string, unknown>;
+  alternatives: Array<{
+    key: string;
+    providerId: string;
+    modelId: string;
+    score: number;
+    taskScore: number;
+    reliability: number;
+    emaLatencyMs: number;
+    pricingTier: string;
+    evidenceSource: string;
+    reasons: string[];
+  }>;
+  excluded: Array<{ key: string; reason: string }>;
+}
+
 export interface FusionEstimateResult {
   estimateId: string;
   confirmationToken: string;
   promptSha256?: string;
   estimatedRequestCount: number;
+  estimatedInputTokens?: number;
+  estimatedOutputTokens?: number;
+  tokenEstimateNote?: string;
   estimatedCostUsd: number | null;
   quotaStatus: string;
   quotaWarning: string;
   note?: string;
   expiresAt: string | number;
   modelKeys: string[];
+  providerDiversity?: FusionProviderDiversity;
+  judgeModelKey?: string;
+  includeJudge?: boolean;
   synthesisModelKey: string;
   includeSynthesis?: boolean;
 }
@@ -1480,6 +1569,7 @@ export interface FusionProposerResponse {
   content?: string;
   error?: string;
   latencyMs?: number;
+  usage?: FusionTokenUsage;
 }
 
 export interface FusionExecutionRecord {
@@ -1495,17 +1585,28 @@ export interface FusionExecutionRecord {
   promptSha256?: string;
   prompt?: string;
   modelKeys: string[];
+  providerDiversity?: FusionProviderDiversity;
+  judgeModelKey?: string;
+  includeJudge?: boolean;
   synthesisModelKey: string;
+  includeSynthesis?: boolean;
   estimatedRequestCount?: number;
   actualRequestCount?: number;
+  estimatedInputTokens?: number;
+  estimatedOutputTokens?: number;
+  tokenEstimateNote?: string;
   quotaStatus?: string;
   estimatedCostUsd?: number | null;
+  plannerSummary?: FusionTaskPlan;
   proposerResponses: FusionProposerResponse[];
+  evaluation?: FusionJudgeResult;
   synthesis?: {
     status: string;
     modelKey?: string;
     content?: string | null;
     latencyMs?: number | null;
+    usage?: FusionTokenUsage;
+    fallbackSynthesis?: boolean;
     error?: string;
   };
   comparison?: {

@@ -22,7 +22,14 @@ import {
 } from './capabilityRegistry.js';
 import { GatewayProviderError, type CapabilityName } from './contract.js';
 
-export type RoutingMode = 'manual' | 'recommended' | 'automatic';
+export type RoutingMode =
+  | 'manual'
+  | 'recommended'
+  | 'automatic'
+  | 'task-based'
+  | 'capability-based'
+  | 'cost-aware'
+  | 'reliability-aware';
 
 export interface RoutingRequest {
   mode: RoutingMode;
@@ -121,6 +128,38 @@ export class ExplainableRouter {
   isInCooldown(key: string, nowMs = Date.now()): boolean {
     const state = this.health.get(key);
     return Boolean(state && state.cooldownUntilMs > nowMs);
+  }
+
+  getHealthSnapshot(
+    key: string,
+    nowMs = Date.now()
+  ): {
+    successes: number;
+    total: number;
+    reliability: number;
+    emaLatencyMs: number;
+    inCooldown: boolean;
+    cooldownUntilMs: number;
+  } {
+    const state = this.health.get(key);
+    if (!state) {
+      return {
+        successes: 0,
+        total: 0,
+        reliability: smoothedReliability(0, 0),
+        emaLatencyMs: 1500,
+        inCooldown: false,
+        cooldownUntilMs: 0,
+      };
+    }
+    return {
+      successes: state.successes,
+      total: state.total,
+      reliability: smoothedReliability(state.successes, state.total),
+      emaLatencyMs: state.emaLatencyMs,
+      inCooldown: state.cooldownUntilMs > nowMs,
+      cooldownUntilMs: state.cooldownUntilMs,
+    };
   }
 
   canFallback(

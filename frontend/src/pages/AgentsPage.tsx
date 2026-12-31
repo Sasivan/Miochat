@@ -230,7 +230,7 @@ export const AgentsPage: React.FC = () => {
       <div
         role='tablist'
         aria-label='Agents workspace sections'
-        className='mb-6 flex flex-wrap gap-2 border-b border-line pb-3'
+        className='mb-6 flex min-w-0 items-center gap-2 overflow-x-auto border-b border-line pb-3'
       >
         <Button
           type='button'

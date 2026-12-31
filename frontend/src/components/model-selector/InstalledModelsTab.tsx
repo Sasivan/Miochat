@@ -17,7 +17,7 @@
 
 import type { KeyboardEvent, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronRight, Cpu, ImageIcon, Plus } from 'lucide-react';
+import { Check, ChevronRight, Cpu, ImageIcon, Info, Plus } from 'lucide-react';
 import type { OllamaModel } from '@/types';
 import { cn } from '@/utils';
 import type { ModelGroup } from './types';
@@ -32,6 +32,7 @@ interface InstalledModelsTabProps {
   getModelTag: (model: OllamaModel, group: ModelGroup) => string | null;
   getModelSubLabel: (model: OllamaModel, group: ModelGroup) => string | null;
   onModelSelect: (modelName: string) => void;
+  onInspectModel?: (model: OllamaModel) => void;
   onShowAll: (groupKey: string) => void;
   onOpenGallery: () => void;
   /** Arrow Up on the first row hands focus back to the search field. */
@@ -71,6 +72,7 @@ export function InstalledModelsTab({
   getModelTag,
   getModelSubLabel,
   onModelSelect,
+  onInspectModel,
   onShowAll,
   onOpenGallery,
   onExitTop,
@@ -98,65 +100,89 @@ export function InstalledModelsTab({
               const modelValue = getModelValue(model);
               const subLabel = getModelSubLabel(model, group);
               const tag = getModelTag(model, group);
+              const isSelected = selectedModel === modelValue;
               return (
-                <button
-                  type='button'
+                <div
                   key={modelValue}
-                  data-testid='model-selector-option'
-                  data-model-value={modelValue}
-                  aria-pressed={selectedModel === modelValue}
-                  title={model.isPersona ? undefined : model.name}
-                  onClick={() => onModelSelect(modelValue)}
                   className={cn(
-                    'block w-full cursor-pointer border-b border-gray-100 px-3 py-2 text-start last:border-b-0 dark:border-dark-200',
-                    'hover:bg-gray-50 dark:hover:bg-dark-200',
+                    'flex items-center border-b border-gray-100 last:border-b-0 dark:border-dark-200',
                     'bg-white dark:bg-dark-100 transition-colors',
-                    'focus-visible:relative focus-visible:z-10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500/50',
-                    selectedModel === modelValue &&
-                      'bg-primary-50 dark:bg-primary-900/30'
+                    'hover:bg-gray-50 dark:hover:bg-dark-200',
+                    isSelected && 'bg-primary-50 dark:bg-primary-900/30'
                   )}
                 >
-                  <div className='flex items-center gap-3'>
-                    {getModelIcon(model)}
-                    <div className='flex-1 min-w-0'>
-                      <div className='flex min-w-0 items-center gap-1.5'>
-                        <span
-                          dir={model.isPersona ? 'auto' : 'ltr'}
-                          className='min-w-0 truncate text-sm font-medium text-gray-900 dark:text-gray-100'
-                        >
-                          {getModelLabel(model, group)}
-                        </span>
-                        {tag && (
+                  <button
+                    type='button'
+                    data-testid='model-selector-option'
+                    data-model-value={modelValue}
+                    aria-pressed={isSelected}
+                    title={model.isPersona ? undefined : model.name}
+                    onClick={() => onModelSelect(modelValue)}
+                    className={cn(
+                      'min-w-0 flex-1 cursor-pointer px-3 py-2 text-start',
+                      'focus-visible:relative focus-visible:z-10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500/50'
+                    )}
+                  >
+                    <div className='flex items-center gap-3'>
+                      {getModelIcon(model)}
+                      <div className='min-w-0 flex-1'>
+                        <div className='flex min-w-0 items-center gap-1.5'>
                           <span
-                            dir='ltr'
-                            className='shrink-0 rounded-sm border border-black/8 px-1 py-px font-mono text-[10px] leading-4 text-gray-500 dark:border-white/10 dark:text-dark-600'
+                            dir={model.isPersona ? 'auto' : 'ltr'}
+                            className='min-w-0 truncate text-sm font-medium text-gray-900 dark:text-gray-100'
                           >
-                            {tag}
+                            {getModelLabel(model, group)}
                           </span>
-                        )}
-                        {model.isDecision && (
-                          <span
-                            data-testid='model-selector-decision-badge'
-                            className='shrink-0 rounded-sm bg-primary-50 px-1 py-px text-[10px] leading-4 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300'
+                          {tag && (
+                            <span
+                              dir='ltr'
+                              className='shrink-0 rounded-sm border border-black/8 px-1 py-px font-mono text-[10px] leading-4 text-gray-500 dark:border-white/10 dark:text-dark-600'
+                            >
+                              {tag}
+                            </span>
+                          )}
+                          {model.isDecision && (
+                            <span
+                              data-testid='model-selector-decision-badge'
+                              className='shrink-0 rounded-sm bg-primary-50 px-1 py-px text-[10px] leading-4 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300'
+                            >
+                              {t('modelSelector.decisionBadge')}
+                            </span>
+                          )}
+                        </div>
+                        {subLabel && (
+                          <div
+                            dir='auto'
+                            className='truncate text-xs text-gray-500 dark:text-gray-400'
                           >
-                            {t('modelSelector.decisionBadge')}
-                          </span>
+                            {subLabel}
+                          </div>
                         )}
                       </div>
-                      {subLabel && (
-                        <div
-                          dir='auto'
-                          className='text-xs text-gray-500 dark:text-gray-400 truncate'
-                        >
-                          {subLabel}
-                        </div>
+                      {isSelected && (
+                        <Check className='h-4 w-4 shrink-0 text-primary-600 dark:text-primary-400' />
                       )}
                     </div>
-                    {selectedModel === modelValue && (
-                      <Check className='h-4 w-4 text-primary-600 dark:text-primary-400 shrink-0' />
-                    )}
-                  </div>
-                </button>
+                  </button>
+                  {onInspectModel && !model.isPersona && (
+                    <button
+                      type='button'
+                      data-testid='model-selector-inspect'
+                      aria-label={t('modelSelector.inspectModel', {
+                        model: model.name,
+                        defaultValue: 'Details for {{model}}',
+                      })}
+                      title={t('modelSelector.detailsTitle', 'Model details')}
+                      onClick={event => {
+                        event.stopPropagation();
+                        onInspectModel(model);
+                      }}
+                      className='me-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-gray-200/70 hover:text-gray-800 dark:text-dark-500 dark:hover:bg-dark-300 dark:hover:text-gray-100 outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500'
+                    >
+                      <Info className='h-3.5 w-3.5' />
+                    </button>
+                  )}
+                </div>
               );
             })}
             {group.hidden > 0 && (
@@ -180,14 +206,14 @@ export function InstalledModelsTab({
         ))
       ) : (
         <div className='px-4 py-8 text-center text-gray-500 dark:text-gray-400'>
-          <Cpu className='h-8 w-8 mx-auto mb-2 text-gray-300 dark:text-gray-600' />
+          <Cpu className='mx-auto mb-2 h-8 w-8 text-gray-300 dark:text-gray-600' />
           <p className='text-sm'>{t('models.noModelsFound')}</p>
         </div>
       )}
 
       {showImageGen && (
         <div className='border-t border-gray-200 dark:border-dark-300'>
-          <div className='px-3 py-2 text-xs font-semibold text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-dark-300'>
+          <div className='bg-gray-100 px-3 py-2 text-xs font-semibold text-gray-500 dark:bg-dark-300 dark:text-gray-400'>
             <div className='flex items-center gap-2'>
               <Plus className='h-4 w-4 text-blue-600 dark:text-blue-400' />
               {t('modelSelector.actions')}
@@ -198,7 +224,7 @@ export function InstalledModelsTab({
               e.preventDefault();
               onOpenGallery();
             }}
-            className='px-3 py-3 cursor-pointer hover:bg-blue-50 dark:hover:bg-blue-900/20 bg-white dark:bg-dark-100'
+            className='cursor-pointer bg-white px-3 py-3 hover:bg-blue-50 dark:bg-dark-100 dark:hover:bg-blue-900/20'
           >
             <div className='flex items-center gap-3'>
               <ImageIcon className='h-4 w-4 text-blue-600 dark:text-blue-400' />

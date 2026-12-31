@@ -94,6 +94,7 @@ const WhatsNewModal = React.lazy(() =>
   }))
 );
 const PersonasPage = React.lazy(() => import('@/pages/PersonasPage'));
+const ModelsPage = React.lazy(() => import('@/pages/ModelsPage'));
 const GalleryPage = React.lazy(() => import('@/pages/GalleryPage'));
 const NotesPage = React.lazy(() => import('@/pages/NotesPage'));
 const CalendarPage = React.lazy(() => import('@/pages/CalendarPage'));
@@ -499,6 +500,22 @@ const AppContent: React.FC = () => {
     return () => window.cancelAnimationFrame(frame);
   }, [closeArtifactPanel, hasWorkspaceAccess]);
 
+  // Allow any workspace page (Home, Models, Images, Work) to jump straight
+  // into a specific Settings tab without duplicating settings surfaces.
+  React.useEffect(() => {
+    const handleOpenSettings = (event: Event) => {
+      if (!hasWorkspaceAccess) return;
+      const customEvent = event as CustomEvent<{ tab?: string }>;
+      const tab = customEvent.detail?.tab;
+      setSettingsTab(typeof tab === 'string' && tab.trim() ? tab : undefined);
+      setSettingsOpen(true);
+    };
+    window.addEventListener('libre:open-settings', handleOpenSettings);
+    return () => {
+      window.removeEventListener('libre:open-settings', handleOpenSettings);
+    };
+  }, [hasWorkspaceAccess]);
+
   // Initialize WebSocket connection
   React.useEffect(() => {
     if (!hasWorkspaceAccess) {
@@ -675,6 +692,7 @@ const AppContent: React.FC = () => {
             <Route path='/chat' element={<ChatPage />} />
             <Route path='/c/:sessionId' element={<ChatPage />} />
             <Route path='/personas' element={<PersonasPage />} />
+            <Route path='/models' element={<ModelsPage />} />
             <Route path='/gallery' element={<GalleryPage />} />
             <Route path='/notes' element={<NotesPage />} />
             <Route path='/calendar' element={<CalendarPage />} />
@@ -748,6 +766,7 @@ const AppContent: React.FC = () => {
                     <Route path='/chat' element={<ChatPage />} />
                     <Route path='/c/:sessionId' element={<ChatPage />} />
                     <Route path='/personas' element={<PersonasPage />} />
+                    <Route path='/models' element={<ModelsPage />} />
                     <Route path='/gallery' element={<GalleryPage />} />
                     <Route path='/notes' element={<NotesPage />} />
                     <Route path='/calendar' element={<CalendarPage />} />

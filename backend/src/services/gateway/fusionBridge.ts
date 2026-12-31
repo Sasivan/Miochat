@@ -281,6 +281,51 @@ async function listFastOllamaModels(): Promise<string[]> {
   }
 }
 
+function mapPricingClassification(plugin: Plugin) {
+  const raw = plugin.free_tier_status;
+  const source =
+    plugin.pricing_source?.trim() || 'provider_manifest_unverified';
+  const verifiedAt = plugin.data_verified_at?.trim() || null;
+  if (raw === 'local') {
+    return {
+      tier: 'local' as const,
+      isOpenWeight: true,
+      source: plugin.pricing_source?.trim() || 'local_self_hosted',
+      verifiedAt,
+    };
+  }
+  if (raw === 'free') {
+    return {
+      tier: 'free_hosted' as const,
+      isOpenWeight: null,
+      source,
+      verifiedAt,
+    };
+  }
+  if (raw === 'trial') {
+    return {
+      tier: 'free_trial' as const,
+      isOpenWeight: null,
+      source,
+      verifiedAt,
+    };
+  }
+  if (raw === 'paid') {
+    return {
+      tier: 'paid' as const,
+      isOpenWeight: null,
+      source,
+      verifiedAt,
+    };
+  }
+  return {
+    tier: 'unknown' as const,
+    isOpenWeight: null,
+    source: 'unverified_default',
+    verifiedAt,
+  };
+}
+
 export function attachDefaultFusionBridge(
   fusionService: FusionOrchestrationService
 ): void {
@@ -296,14 +341,41 @@ export function attachDefaultFusionBridge(
 
       for (const plugin of plugins) {
         if (!plugin.active || !isChatCapablePlugin(plugin)) continue;
+        const pricing = mapPricingClassification(plugin);
+        const modalities = Array.isArray(plugin.modalities)
+          ? plugin.modalities.filter((m): m is string => typeof m === 'string')
+          : [];
         for (const modelId of getPluginModelList(plugin)) {
+          const declared = declaredCapabilitiesForModel(plugin, modelId);
+          if (
+            modalities.includes('audio') &&
+            !declared.audio_in &&
+            !declared.audio_out
+          ) {
+            declared.audio_in = {
+              supported: true,
+              evidence: 'provider_declared',
+            };
+          }
           intelligence.upsertDeclaredModel({
             providerId: plugin.id,
             modelId,
             displayName: modelId,
             contextWindow: plugin.model_context?.[modelId],
             availability: 'available',
-            declaredCapabilities: declaredCapabilitiesForModel(plugin, modelId),
+            declaredCapabilities: declared,
+            providerReported: {
+              contextWindow: plugin.model_context?.[modelId],
+              modalities,
+              source: plugin.id,
+            },
+            pricing,
+            metadata: {
+              ...(plugin.availability_status
+                ? { availabilityStatus: plugin.availability_status }
+                : {}),
+              ...(plugin.deprecated ? { deprecated: plugin.deprecated } : {}),
+            },
           });
         }
       }
@@ -317,6 +389,16 @@ export function attachDefaultFusionBridge(
           declaredCapabilities: {
             text: { supported: true, evidence: 'provider_declared' },
             streaming: { supported: true, evidence: 'provider_declared' },
+          },
+          providerReported: {
+            modalities: ['text'],
+            source: 'ollama_local',
+          },
+          pricing: {
+            tier: 'local',
+            isOpenWeight: true,
+            source: 'ollama_local_hardware',
+            verifiedAt: null,
           },
         });
       }

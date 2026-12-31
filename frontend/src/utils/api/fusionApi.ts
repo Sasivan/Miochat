@@ -21,6 +21,8 @@ import type {
   FusionAvailability,
   FusionEstimateResult,
   FusionExecutionRecord,
+  FusionRouteOutcome,
+  FusionTaskPlan,
 } from '@/types';
 import { isDemoMode } from '@/utils/demoMode';
 import { api, createDemoResponse } from './client';
@@ -28,6 +30,8 @@ import { api, createDemoResponse } from './client';
 export interface FusionEstimateRequest {
   prompt: string;
   modelKeys: string[];
+  judgeModelKey?: string;
+  includeJudge?: boolean;
   synthesisModelKey?: string;
   includeSynthesis?: boolean;
   requiredCapabilities?: CapabilityName[];
@@ -46,6 +50,16 @@ export interface FusionExecuteRequest {
   executionId?: string;
   fusionDepth?: number;
   origin?: string;
+}
+
+export interface FusionRouteRequest {
+  mode: string;
+  selectedModelKey?: string;
+  taskCategory?: string;
+  requiredCapabilities?: CapabilityName[];
+  preferredProviders?: string[];
+  includeAllRegisteredProviders?: boolean;
+  promptSummary?: string;
 }
 
 export const fusionApi = {
@@ -72,6 +86,30 @@ export const fusionApi = {
       });
     }
     const response = await api.get('/fusion/availability');
+    return response.data;
+  },
+
+  getIntelligence: async (params?: {
+    providerId?: string;
+    taskCategory?: string;
+    pricingTier?: string;
+  }): Promise<ApiResponse<unknown[]>> => {
+    if (isDemoMode()) {
+      return createDemoResponse<unknown[]>([]);
+    }
+    const response = await api.get('/fusion/intelligence', { params });
+    return response.data;
+  },
+
+  planTask: async (prompt: string): Promise<ApiResponse<FusionTaskPlan>> => {
+    const response = await api.post('/fusion/plan', { prompt });
+    return response.data;
+  },
+
+  routeDecision: async (
+    request: FusionRouteRequest
+  ): Promise<ApiResponse<FusionRouteOutcome>> => {
+    const response = await api.post('/fusion/route', request);
     return response.data;
   },
 

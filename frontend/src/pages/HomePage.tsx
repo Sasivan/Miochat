@@ -15,23 +15,27 @@
  * limitations under the License.
  */
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import {
+  ArrowRight,
+  BookOpen,
   Bot,
   Briefcase,
-  CalendarDays,
+  Cpu,
   Ghost,
+  GitBranch,
   MessageSquare,
-  NotebookPen,
+  Package,
+  Plug,
   Sparkles,
-  User as UserIcon,
-  Zap,
 } from 'lucide-react';
 import { useAuthStore } from '@/store/authStore';
 import { useChatStore } from '@/store/chatStore';
+import { usePluginStore } from '@/store/pluginStore';
 import { useWorkStore } from '@/store/workStore';
+import { agentsApi, type CustomAgent } from '@/utils/api';
 import {
   startIncognitoChat,
   startNewChat,
@@ -49,24 +53,53 @@ const greetingKeyForHour = (hour: number): string => {
   return 'chat.greeting.evening';
 };
 
-const sectionLabelClass = 'mb-2 text-xs font-medium text-ink-muted';
+const sectionHeadingClass = 'text-xs font-medium text-ink-muted';
 
 const rowClass =
-  'group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-start text-sm text-ink-muted transition-colors hover:bg-white hover:text-ink dark:hover:bg-dark-200 outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500';
+  'group flex min-h-10 w-full items-center gap-3 rounded-lg px-2.5 py-2 text-start text-sm text-ink-muted transition-colors hover:bg-interactive-hover hover:text-ink outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 touch-manipulation';
+
+function openSettingsTab(tab: string) {
+  window.dispatchEvent(
+    new CustomEvent('libre:open-settings', { detail: { tab } })
+  );
+}
 
 export const HomePage: React.FC = () => {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
-  const { user, systemInfo, canUseWork, canUseStrands } = useAuthStore();
+  const { user, systemInfo, canUseWork } = useAuthStore();
   const sessions = useChatStore(state => state.sessions);
   const chatModels = useChatStore(state => state.models);
+  const setSelectedModel = useChatStore(state => state.setSelectedModel);
+  const plugins = usePluginStore(state => state.plugins);
+  const pluginStatus = usePluginStore(state => state.pluginStatus);
+  const loadPlugins = usePluginStore(state => state.loadPlugins);
+  const loadPluginStatus = usePluginStore(state => state.loadPluginStatus);
   const workTasks = useWorkStore(state => state.tasks);
   const capabilities = useWorkStore(state => state.capabilities);
   const loadWorkTasks = useWorkStore(state => state.loadTasks);
   const loadCapabilities = useWorkStore(state => state.loadCapabilities);
+  const [agents, setAgents] = useState<CustomAgent[] | null>(null);
 
   const showWork = canUseWork();
-  const showStrands = canUseStrands();
+
+  useEffect(() => {
+    void loadPlugins().catch(() => {});
+    void loadPluginStatus().catch(() => {});
+    let active = true;
+    agentsApi
+      .list()
+      .then(res => {
+        if (!active) return;
+        setAgents(res.success && Array.isArray(res.data) ? res.data : []);
+      })
+      .catch(() => {
+        if (active) setAgents([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [loadPlugins, loadPluginStatus]);
 
   useEffect(() => {
     if (!showWork) return;
@@ -76,219 +109,455 @@ export const HomePage: React.FC = () => {
 
   const greeting = t(greetingKeyForHour(new Date().getHours()));
   const name = user?.username;
-
-  const recentSessions = [...sessions]
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, 4);
-  const recentWork = [...workTasks]
-    .sort(
-      (a, b) =>
-        new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-    )
-    .slice(0, 3);
-  const activeRuntimes = capabilities?.activeRuntimes?.user ?? 0;
   const mod = isMac() ? '⌘' : 'Ctrl';
-
-  const hasContinue = recentSessions.length > 0 || recentWork.length > 0;
   const appVersion = resolveAppVersion(systemInfo?.version);
+
+  const recentSessions = useMemo(
+    () => [...sessions].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 5),
+    [sessions]
+  );
+
+  const recentWork = useMemo(
+    () =>
+      [...workTasks]
+        .sort(
+          (a, b) =>
+            new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+        )
+        .slice(0, 3),
+    [workTasks]
+  );
+
+  const recentlyUsedModels = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Array<{
+      modelName: string;
+      providerId: string | null;
+      providerType: 'ollama' | 'plugin' | 'agent' | null;
+      lastUsed: number;
+      available: boolean;
+    }> = [];
+    const sorted = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt);
+    for (const session of sorted) {
+      if (!session.model || session.model.startsWith('persona:')) continue;
+      const key = `${session.providerId || 'ollama'}:${session.model}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const match = chatModels.find(
+        m =>
+          !m.isPersona &&
+          m.name === session.model &&
+          (!session.providerId || m.pluginId === session.providerId)
+      );
+      list.push({
+        modelName: session.model,
+        providerId: session.providerId ?? null,
+        providerType:
+          session.providerType ?? (session.providerId ? 'plugin' : 'ollama'),
+        lastUsed: session.updatedAt,
+        available: match ? !match.isUnavailable : false,
+      });
+      if (list.length >= 4) break;
+    }
+    return list;
+  }, [chatModels, sessions]);
+
+  const statusByPluginId = useMemo(
+    () => new Map(pluginStatus.map(status => [status.id, status])),
+    [pluginStatus]
+  );
+
+  const activePluginsCount = useMemo(
+    () =>
+      plugins.filter(plugin => {
+        const status = statusByPluginId.get(plugin.id);
+        return Boolean(plugin.active || status?.active || status?.available);
+      }).length,
+    [plugins, statusByPluginId]
+  );
+
+  const localModelsCount = useMemo(
+    () =>
+      chatModels.filter(
+        m =>
+          !m.isPersona &&
+          !m.isPlugin &&
+          !m.isAgent &&
+          !/(^|[-:])cloud$/i.test(m.name)
+      ).length,
+    [chatModels]
+  );
+
+  const totalChatModels = useMemo(
+    () => chatModels.filter(m => !m.isPersona).length,
+    [chatModels]
+  );
+
+  const activeRuntimes = capabilities?.activeRuntimes?.user ?? 0;
+  const hasContinue = recentSessions.length > 0 || recentWork.length > 0;
 
   return (
     <div
       data-testid='home-page'
       className='h-full overflow-y-auto scrollbar-thin'
     >
-      <div className='mx-auto flex min-h-full w-full max-w-xl flex-col justify-center px-6 py-12'>
-        <h1 className='text-2xl font-semibold tracking-tight text-ink'>
-          {name
-            ? t('home.greetingWithName', { greeting, name })
-            : t('home.greeting', { greeting })}
-        </h1>
-        <p
-          data-testid='app-version'
-          className='mt-1 font-mono text-xs text-ink-subtle'
-        >
-          {window.location.host || 'Libre WebUI'}
-          {appVersion ? ` · v${appVersion}` : ''}
-        </p>
+      <div className='mx-auto w-full max-w-4xl px-4 py-8 sm:px-6 sm:py-10'>
+        <header className='border-b border-line pb-6'>
+          <h1 className='text-2xl font-semibold tracking-tight text-ink sm:text-[1.75rem]'>
+            {name
+              ? t('home.greetingWithName', { greeting, name })
+              : t('home.greeting', { greeting })}
+          </h1>
+          <p
+            data-testid='app-version'
+            className='mt-1 font-mono text-xs text-ink-subtle tabular-nums'
+          >
+            {window.location.host || 'Libre WebUI'}
+            {appVersion ? ` · v${appVersion}` : ''}
+          </p>
 
-        <div className='mt-8'>
-          <p className={sectionLabelClass}>{t('home.start', 'Start')}</p>
-          <div className='-mx-2.5 flex flex-col'>
+          <div className='mt-5 flex flex-wrap gap-2'>
             <button
               type='button'
               data-testid='home-new-chat'
-              className={rowClass}
               onClick={() => startNewChat(navigate)}
+              className='inline-flex min-h-10 items-center gap-2 rounded-xl bg-ink px-4 py-2 text-sm font-medium text-canvas transition-opacity hover:opacity-90 outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 touch-manipulation'
             >
-              <MessageSquare className='h-4 w-4 shrink-0 text-ink-subtle transition-colors group-hover:text-ink-muted' />
-              <span className='flex-1'>{t('tabs.newChat', 'New Chat')}</span>
-              <span className='font-mono text-[10px] tracking-wide text-ink-muted opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100'>
+              <MessageSquare className='h-4 w-4 shrink-0' />
+              <span>{t('tabs.newChat', 'New Chat')}</span>
+              <span className='hidden font-mono text-[10px] opacity-70 sm:inline'>
                 {mod}⇧O
               </span>
             </button>
             <button
               type='button'
               data-testid='home-incognito-chat'
-              className={rowClass}
               onClick={() => startIncognitoChat(navigate)}
+              className='inline-flex min-h-10 items-center gap-2 rounded-xl border border-line bg-surface-subtle px-3.5 py-2 text-sm font-medium text-ink transition-colors hover:bg-interactive-hover outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 touch-manipulation'
             >
-              <Ghost className='h-4 w-4 shrink-0 text-ink-subtle transition-colors group-hover:text-ink-muted' />
-              <span className='flex-1'>
-                {t('chat.session.incognito', 'Incognito Chat')}
-              </span>
+              <Ghost className='h-4 w-4 shrink-0 text-ink-muted' />
+              <span>{t('chat.session.incognito', 'Incognito Chat')}</span>
             </button>
             {showWork && (
               <button
                 type='button'
                 data-testid='home-new-work'
-                className={rowClass}
                 onClick={() => startNewWork(navigate)}
+                className='inline-flex min-h-10 items-center gap-2 rounded-xl border border-line bg-surface-subtle px-3.5 py-2 text-sm font-medium text-ink transition-colors hover:bg-interactive-hover outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 touch-manipulation'
               >
-                <Briefcase className='h-4 w-4 shrink-0 text-ink-subtle transition-colors group-hover:text-ink-muted' />
-                <span className='flex-1'>{t('tabs.newWork', 'New Work')}</span>
-                <span className='font-mono text-[10px] tracking-wide text-ink-muted opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100'>
-                  {mod}⇧U
-                </span>
+                <Briefcase className='h-4 w-4 shrink-0 text-ink-muted' />
+                <span>{t('tabs.newWork', 'New Work')}</span>
               </button>
             )}
+            <button
+              type='button'
+              data-testid='home-browse-models'
+              onClick={() => navigate('/models')}
+              className='inline-flex min-h-10 items-center gap-2 rounded-xl border border-line bg-surface-subtle px-3.5 py-2 text-sm font-medium text-ink transition-colors hover:bg-interactive-hover outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 touch-manipulation'
+            >
+              <Cpu className='h-4 w-4 shrink-0 text-ink-muted' />
+              <span>{t('home.browseModels', 'Browse Models')}</span>
+            </button>
           </div>
-        </div>
+        </header>
 
-        {hasContinue && (
-          <div className='mt-8'>
+        <div className='mt-7 grid min-w-0 grid-cols-1 gap-8 md:grid-cols-5'>
+          <section className='min-w-0 md:col-span-3'>
             <div className='mb-2 flex items-baseline justify-between'>
-              <p className={cn(sectionLabelClass, 'mb-0')}>
+              <h2 className={sectionHeadingClass}>
                 {t('home.continue', 'Continue')}
-              </p>
+              </h2>
               {showWork && activeRuntimes > 0 && (
-                <span className='flex items-center gap-1.5 font-mono text-[10px] text-ink-subtle'>
-                  <span className='h-1.5 w-1.5 animate-pulse-subtle rounded-full bg-[rgb(48,121,255)]' />
+                <span className='font-mono text-[11px] tabular-nums text-ink-subtle'>
                   {activeRuntimes} {t('home.active', 'active')}
                 </span>
               )}
             </div>
-            <div className='-mx-2.5 flex flex-col'>
-              {recentWork.map(task => {
-                const status = workStatusPresentation[task.status];
-                const statusLabel = t(status.labelKey, status.label);
-                return (
-                  <button
-                    key={task.id}
-                    type='button'
-                    data-testid='home-continue-work'
-                    className={rowClass}
-                    onClick={() => navigate(`/work/${task.id}`)}
-                  >
-                    <span
-                      aria-hidden='true'
-                      className={cn(
-                        'h-2 w-2 shrink-0 rounded-full ring-1 ring-black/6 dark:ring-white/10',
-                        status.animated && 'animate-pulse-subtle'
-                      )}
-                      style={{ backgroundColor: status.color }}
-                    />
-                    <span className='min-w-0 flex-1 truncate'>
-                      {task.title || t('work.tasks.untitled', 'Untitled task')}
-                    </span>
-                    {task.hostPath && (
-                      <span
-                        className='hidden max-w-56 shrink-0 truncate font-mono text-[10px] text-ink-subtle sm:inline'
-                        title={task.hostPath}
-                      >
-                        {task.hostPath}
+
+            {hasContinue ? (
+              <div className='-mx-2.5 flex flex-col divide-y divide-line/60'>
+                {recentWork.map(task => {
+                  const status = workStatusPresentation[task.status];
+                  const statusLabel = t(status.labelKey, status.label);
+                  return (
+                    <button
+                      key={task.id}
+                      type='button'
+                      data-testid='home-continue-work'
+                      className={rowClass}
+                      onClick={() => navigate(`/work/${task.id}`)}
+                    >
+                      <Briefcase className='h-4 w-4 shrink-0 text-ink-subtle' />
+                      <span className='min-w-0 flex-1 truncate text-ink'>
+                        {task.title ||
+                          t('work.tasks.untitled', 'Untitled task')}
                       </span>
-                    )}
-                    <span className='shrink-0 font-mono text-[10px] text-ink-subtle'>
-                      {statusLabel}
-                      {!isWorkTaskActive(task) &&
-                        ` · ${formatTimestamp(
-                          new Date(task.updatedAt).getTime(),
-                          i18n.language
-                        )}`}
+                      <span className='shrink-0 font-mono text-[11px] tabular-nums text-ink-subtle'>
+                        {statusLabel}
+                        {!isWorkTaskActive(task) &&
+                          ` · ${formatTimestamp(
+                            new Date(task.updatedAt).getTime(),
+                            i18n.language
+                          )}`}
+                      </span>
+                    </button>
+                  );
+                })}
+                {recentSessions.map(session => (
+                  <button
+                    key={session.id}
+                    type='button'
+                    data-testid='home-continue-chat'
+                    className={rowClass}
+                    onClick={() => navigate(`/c/${session.id}`)}
+                  >
+                    <MessageSquare className='h-4 w-4 shrink-0 text-ink-subtle' />
+                    <span className='min-w-0 flex-1 truncate text-ink'>
+                      {session.title || t('tabs.chat', 'Chat')}
+                    </span>
+                    <span className='shrink-0 font-mono text-[11px] tabular-nums text-ink-subtle'>
+                      <span className='hidden sm:inline'>
+                        {session.model.startsWith('persona:')
+                          ? chatModels.find(
+                              model =>
+                                model.isPersona && model.name === session.model
+                            )?.personaName || t('chat.persona.label', 'Persona')
+                          : session.model}
+                        {' · '}
+                      </span>
+                      {formatTimestamp(session.updatedAt, i18n.language)}
                     </span>
                   </button>
-                );
-              })}
-              {recentSessions.map(session => (
-                <button
-                  key={session.id}
-                  type='button'
-                  data-testid='home-continue-chat'
-                  className={rowClass}
-                  onClick={() => navigate(`/c/${session.id}`)}
-                >
-                  <MessageSquare className='h-4 w-4 shrink-0 text-ink-subtle' />
-                  <span className='min-w-0 flex-1 truncate'>
-                    {session.title || t('tabs.chat', 'Chat')}
-                  </span>
-                  <span className='shrink-0 font-mono text-[10px] text-ink-subtle'>
-                    <span className='hidden sm:inline'>
-                      {session.model.startsWith('persona:')
-                        ? chatModels.find(
-                            model =>
-                              model.isPersona && model.name === session.model
-                          )?.personaName || t('chat.persona.label', 'Persona')
-                        : session.model}
-                      {' · '}
-                    </span>
-                    {formatTimestamp(session.updatedAt, i18n.language)}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
+                ))}
+              </div>
+            ) : (
+              <div className='rounded-xl border border-line bg-surface-subtle/40 px-4 py-5 text-sm text-ink-muted'>
+                <p>
+                  {t(
+                    'home.emptyContinue',
+                    'No recent chats or work tasks yet. Start a new chat to begin.'
+                  )}
+                </p>
+              </div>
+            )}
 
-        <div className='mt-8'>
-          <p className={sectionLabelClass}>{t('home.explore', 'Explore')}</p>
-          <div className='-mx-2.5 flex flex-col'>
-            {(
-              [
-                ['/notes', NotebookPen, t('sidebar.navigation.notes', 'Notes')],
-                [
-                  '/calendar',
-                  CalendarDays,
-                  t('sidebar.navigation.calendar', 'Calendar'),
-                ],
-                [
-                  '/automations',
-                  Zap,
-                  t('sidebar.navigation.automations', 'Automations'),
-                ],
-                [
-                  '/personas',
-                  UserIcon,
-                  t('sidebar.navigation.personas', 'Personas'),
-                ],
-                [
-                  '/gallery',
-                  Sparkles,
-                  t('sidebar.navigation.imagine', 'Imagine'),
-                ],
-                ...(showStrands
-                  ? [
-                      [
-                        '/strands',
-                        Bot,
-                        t('sidebar.navigation.strands', 'Strands'),
-                      ],
-                    ]
-                  : []),
-              ] as Array<
-                [string, React.ComponentType<{ className?: string }>, string]
-              >
-            ).map(([path, Icon, label]) => (
-              <button
-                key={path}
-                type='button'
-                className={rowClass}
-                onClick={() => navigate(path)}
-              >
-                <Icon className='h-4 w-4 shrink-0 text-ink-subtle transition-colors group-hover:text-ink-muted' />
-                <span className='flex-1'>{label}</span>
-              </button>
-            ))}
-          </div>
+            <div className='mt-7'>
+              <div className='mb-2 flex items-center justify-between'>
+                <h2 className={sectionHeadingClass}>
+                  {t('home.recentModels', 'Recently Used Models')}
+                </h2>
+                <button
+                  type='button'
+                  onClick={() => navigate('/models')}
+                  className='inline-flex items-center gap-1 text-xs font-medium text-ink-muted hover:text-ink outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 rounded-md'
+                >
+                  {t('home.viewAll', 'View all')}
+                  <ArrowRight className='h-3 w-3 rtl:rotate-180' />
+                </button>
+              </div>
+
+              {recentlyUsedModels.length > 0 ? (
+                <div className='-mx-2.5 flex flex-col divide-y divide-line/60'>
+                  {recentlyUsedModels.map(item => (
+                    <button
+                      key={`${item.providerId || 'ollama'}:${item.modelName}`}
+                      type='button'
+                      className={rowClass}
+                      onClick={() => {
+                        void setSelectedModel(
+                          item.modelName,
+                          item.providerType,
+                          item.providerId
+                        );
+                        startNewChat(navigate);
+                      }}
+                    >
+                      <Cpu className='h-4 w-4 shrink-0 text-ink-subtle' />
+                      <span
+                        dir='ltr'
+                        className='min-w-0 flex-1 truncate font-mono text-xs text-ink'
+                      >
+                        {item.modelName}
+                      </span>
+                      <span className='shrink-0 font-mono text-[11px] tabular-nums text-ink-subtle'>
+                        {item.available
+                          ? t('modelsPage.status.available', 'Available')
+                          : t('modelsPage.status.unavailable', 'Unavailable')}
+                        {' · '}
+                        {formatTimestamp(item.lastUsed, i18n.language)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className='text-sm text-ink-muted'>
+                  {t(
+                    'home.noRecentModels',
+                    'Models you chat with will appear here for quick access.'
+                  )}
+                </p>
+              )}
+            </div>
+          </section>
+
+          <aside className='min-w-0 space-y-7 md:col-span-2'>
+            <section>
+              <div className='mb-2 flex items-center justify-between'>
+                <h2 className={sectionHeadingClass}>
+                  {t('home.providerStatus', 'Providers & Models')}
+                </h2>
+                <button
+                  type='button'
+                  onClick={() => openSettingsTab('plugins')}
+                  className='text-xs font-medium text-ink-muted hover:text-ink outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 rounded-md'
+                >
+                  {t('home.configure', 'Configure')}
+                </button>
+              </div>
+              <div className='rounded-xl border border-line bg-surface-subtle/40 p-4'>
+                <dl className='space-y-2 text-sm'>
+                  <div className='flex items-baseline justify-between gap-2'>
+                    <dt className='text-ink-muted'>
+                      {t('home.availableModels', 'Available models')}
+                    </dt>
+                    <dd className='font-mono font-medium tabular-nums text-ink'>
+                      {totalChatModels}
+                    </dd>
+                  </div>
+                  <div className='flex items-baseline justify-between gap-2'>
+                    <dt className='text-ink-muted'>
+                      {t('home.localModels', 'Local models')}
+                    </dt>
+                    <dd className='font-mono font-medium tabular-nums text-ink'>
+                      {localModelsCount}
+                    </dd>
+                  </div>
+                  <div className='flex items-baseline justify-between gap-2'>
+                    <dt className='text-ink-muted'>
+                      {t('home.activeProviders', 'Active providers')}
+                    </dt>
+                    <dd className='font-mono font-medium tabular-nums text-ink'>
+                      {activePluginsCount}
+                      <span className='text-ink-subtle'>
+                        {' / '}
+                        {plugins.length}
+                      </span>
+                    </dd>
+                  </div>
+                </dl>
+                <div className='mt-3 border-t border-line pt-3'>
+                  <button
+                    type='button'
+                    onClick={() => navigate('/models')}
+                    className='inline-flex items-center gap-1.5 text-xs font-medium text-ink hover:underline outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 rounded-md'
+                  >
+                    <Plug className='h-3.5 w-3.5 text-ink-subtle' />
+                    {t('home.openModelCatalog', 'Open Model Catalog')}
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <section>
+              <div className='mb-2 flex items-center justify-between'>
+                <h2 className={sectionHeadingClass}>
+                  {t('home.agentsSummary', 'Agents')}
+                </h2>
+                <button
+                  type='button'
+                  onClick={() => navigate('/agents')}
+                  className='text-xs font-medium text-ink-muted hover:text-ink outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 rounded-md'
+                >
+                  {t('home.manage', 'Manage')}
+                </button>
+              </div>
+              {agents === null ? (
+                <p className='text-xs text-ink-subtle'>
+                  {t('common.loading', 'Loading…')}
+                </p>
+              ) : agents.length > 0 ? (
+                <div className='-mx-2.5 flex flex-col divide-y divide-line/60'>
+                  {agents.slice(0, 3).map(agent => (
+                    <button
+                      key={agent.id}
+                      type='button'
+                      className={rowClass}
+                      onClick={() => navigate('/agents')}
+                    >
+                      <Bot className='h-4 w-4 shrink-0 text-ink-subtle' />
+                      <span className='min-w-0 flex-1 truncate text-ink'>
+                        {agent.name}
+                      </span>
+                      <span className='shrink-0 text-[11px] text-ink-subtle'>
+                        {agent.enabled
+                          ? t('home.agentEnabled', 'Enabled')
+                          : t('home.agentDisabled', 'Disabled')}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className='rounded-xl border border-line bg-surface-subtle/40 px-4 py-3.5 text-xs text-ink-muted'>
+                  <p>
+                    {t('home.emptyAgents', 'No custom agents created yet.')}
+                  </p>
+                  <button
+                    type='button'
+                    onClick={() => navigate('/agents')}
+                    className='mt-2 font-medium text-ink hover:underline outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 rounded-md'
+                  >
+                    {t('home.createAgent', 'Create your first agent')}
+                  </button>
+                </div>
+              )}
+            </section>
+
+            <section>
+              <h2 className={cn(sectionHeadingClass, 'mb-2')}>
+                {t('home.explore', 'Quick Access')}
+              </h2>
+              <div className='-mx-2.5 flex flex-col'>
+                {(
+                  [
+                    [
+                      '/gallery',
+                      Sparkles,
+                      t('sidebar.navigation.imagine', 'Images'),
+                      () => navigate('/gallery'),
+                    ],
+                    [
+                      '/workflows',
+                      GitBranch,
+                      t('sidebar.navigation.workflows', 'Workflows'),
+                      () => navigate('/workflows'),
+                    ],
+                    [
+                      '/artifacts',
+                      Package,
+                      t('tabs.artifacts', 'Artifacts'),
+                      () => navigate('/artifacts'),
+                    ],
+                    [
+                      'knowledge',
+                      BookOpen,
+                      t('home.knowledgeSettings', 'Knowledge & Documents'),
+                      () => openSettingsTab('documents'),
+                    ],
+                  ] as const
+                ).map(([key, Icon, label, action]) => (
+                  <button
+                    key={key}
+                    type='button'
+                    className={rowClass}
+                    onClick={action}
+                  >
+                    <Icon className='h-4 w-4 shrink-0 text-ink-subtle transition-colors group-hover:text-ink-muted' />
+                    <span className='flex-1 truncate'>{label}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          </aside>
         </div>
       </div>
     </div>

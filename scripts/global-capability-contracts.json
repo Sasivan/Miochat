@@ -7,7 +7,8 @@
       "/*",
       "*",
       "/agents",
-      "/workflows"
+      "/workflows",
+      "/models"
     ],
     "providerContract": "scripts/capability-contracts.json",
     "backendRouteDirectory": "backend/src/routes",
@@ -347,6 +348,24 @@
           "mount": "/api/fusion",
           "method": "GET",
           "path": "/availability"
+        },
+        {
+          "file": "backend/src/routes/fusion.ts",
+          "mount": "/api/fusion",
+          "method": "GET",
+          "path": "/intelligence"
+        },
+        {
+          "file": "backend/src/routes/fusion.ts",
+          "mount": "/api/fusion",
+          "method": "POST",
+          "path": "/plan"
+        },
+        {
+          "file": "backend/src/routes/fusion.ts",
+          "mount": "/api/fusion",
+          "method": "POST",
+          "path": "/route"
         },
         {
           "file": "backend/src/routes/fusion.ts",

@@ -665,7 +665,10 @@
       "channels": "Kanaler",
       "strands": "Strands",
       "agents": "Agents",
-      "workflows": "Workflows"
+      "workflows": "Workflows",
+      "workspaceGroup": "Workspace",
+      "moreGroup": "More",
+      "evaluations": "Evaluations"
     },
     "toggleSize": "Växla sidofältets storlek",
     "expandSidebar": "Expandera sidofältet",
@@ -1437,7 +1440,42 @@
     "size": "Storlek",
     "quality": "Kvalitet",
     "created": "Skapad",
-    "lightboxLabel": "Bildförhandsvisning"
+    "lightboxLabel": "Bildförhandsvisning",
+    "tabsLabel": "Image workspace sections",
+    "setupGenerate": "Set up Image Gen",
+    "editHint": "Select any generated image below to open the image editor and apply refinements.",
+    "tabs": {
+      "generate": "Generate",
+      "understand": "Understand",
+      "edit": "Edit",
+      "history": "History"
+    },
+    "diagnostics": {
+      "title": "Image Generation Needs Setup",
+      "disabled": "Image generation is turned off in Settings.",
+      "noPlugin": "No image generation provider is currently connected.",
+      "errorReason": "Could not query image providers: {{error}}",
+      "distinction": "Image Generation creates new images using a connected image provider. To analyze an existing image with a vision model, switch to the Understand tab.",
+      "openImageSettings": "Image Generation Settings",
+      "openProviderSettings": "Provider Settings"
+    },
+    "ready": {
+      "title": "Ready to generate images",
+      "providers": "{{count}} connected image provider(s) active."
+    },
+    "comfyui": {
+      "title": "Optional local setup: ComfyUI (GPL-3.0, free & self-hosted)",
+      "description": "Libre WebUI includes an optional local ComfyUI plugin manifest (plugins/comfyui.json) targeting http://localhost:8189/prompt with no API key required. Start ComfyUI locally, activate the ComfyUI plugin in Provider Settings, then enable Image Generation in Settings.",
+      "docsLink": "ComfyUI documentation"
+    },
+    "understand": {
+      "title": "Analyze images with a vision model",
+      "description": "Image understanding works directly inside Chat — pick a vision-capable model below, then attach an image in the composer.",
+      "openVisionChat": "Open Vision Chat",
+      "emptyTitle": "No vision-capable models detected",
+      "emptyDescription": "Connect a vision provider or install a local vision model (such as LLaVA or Gemma 3) in Settings.",
+      "openModels": "Model Settings"
+    }
   },
   "errors": {
     "generic": "Ett fel uppstod",
@@ -2918,7 +2956,9 @@
       "readyOllama": "Docker redo",
       "readyPlugin": "Docker + tillägg redo",
       "readyHybrid": "Docker + modeller redo",
-      "reason": "En Work-körmiljö och en tillgänglig modellleverantör krävs."
+      "reason": "En Work-körmiljö och en tillgänglig modellleverantör krävs.",
+      "prerequisitesSummary": "Work Computer, Terminal, and Browser require an enabled sandbox runtime (Docker or configured host workspace) and an available model provider. Existing Task History remains readable.",
+      "openProviders": "Open Provider Settings"
     },
     "workspace": {
       "label": "Arbetsytevyer",
@@ -3243,6 +3283,17 @@
       "embedding": "Inbäddning",
       "decision": "Beslut",
       "cloud": "Moln"
+    },
+    "executionModes": "Modes",
+    "inspectModel": "Details for {{model}}",
+    "detailsTitle": "Model details",
+    "selectThisModel": "Select model",
+    "modes": {
+      "chat": "Chat",
+      "decision": "Decision",
+      "fusion": "Fusion",
+      "images": "Images",
+      "imagesSetup": "Images (setup)"
     }
   },
   "whatsNew": {
@@ -3506,7 +3557,25 @@
     "start": "Börja",
     "explore": "Utforska",
     "greeting": "{{greeting}}.",
-    "greetingWithName": "{{greeting}}, {{name}}."
+    "greetingWithName": "{{greeting}}, {{name}}.",
+    "browseModels": "Browse Models",
+    "emptyContinue": "No recent chats or work tasks yet. Start a new chat to begin.",
+    "recentModels": "Recently Used Models",
+    "viewAll": "View all",
+    "noRecentModels": "Models you chat with will appear here for quick access.",
+    "providerStatus": "Providers & Models",
+    "configure": "Configure",
+    "availableModels": "Available models",
+    "localModels": "Local models",
+    "activeProviders": "Active providers",
+    "openModelCatalog": "Open Model Catalog",
+    "agentsSummary": "Agents",
+    "manage": "Manage",
+    "agentEnabled": "Enabled",
+    "agentDisabled": "Disabled",
+    "emptyAgents": "No custom agents created yet.",
+    "createAgent": "Create your first agent",
+    "knowledgeSettings": "Knowledge & Documents"
   },
   "palette": {
     "empty": "Inga träffar.",
@@ -4241,5 +4310,97 @@
     "switchToDark": "Byt till mörkt läge",
     "switchToAmoled": "Byt till rent svart läge",
     "switchToCelestial": "Byt till himmelskt läge"
+  },
+  "modelsPage": {
+    "eyebrow": "Workspace",
+    "title": "Models & Providers",
+    "description": "Browse available models, inspect verified metadata, and manage connected providers without leaving your workspace.",
+    "summaryCount": "{{models}} models · {{providers}} connected providers",
+    "openProviderSettings": "Provider Settings",
+    "deprecatedBanner": "One or more connected providers are marked deprecated. Review them in Connected Providers before relying on them for new workflows.",
+    "tabsLabel": "Models workspace sections",
+    "tabs": {
+      "catalog": "Model Catalog",
+      "connected": "Connected Providers",
+      "providers": "Provider Catalog"
+    },
+    "searchModels": "Search by model name, provider, or capability…",
+    "searchProviders": "Search providers or model IDs…",
+    "filterByProvider": "Filter by provider",
+    "allProviders": "All providers",
+    "capabilityFiltersLabel": "Filter models by capability",
+    "providerFiltersLabel": "Filter providers",
+    "clearFilters": "Clear filters",
+    "manageProvider": "Configure",
+    "deprecated": "Deprecated",
+    "unknown": "Unknown",
+    "details": "Details",
+    "useInChat": "Chat",
+    "startChat": "Start Chat with Model",
+    "detailPanelTitle": "Model details",
+    "modelCount": "{{count}} models",
+    "contextShort": "Context: {{size}}",
+    "filters": {
+      "all": "All",
+      "chat": "Chat",
+      "coding": "Coding",
+      "reasoning": "Reasoning",
+      "vision": "Vision",
+      "audio": "Audio",
+      "embedding": "Embeddings",
+      "image": "Image",
+      "local": "Local",
+      "openWeight": "Open-weight",
+      "freeInference": "Free inference"
+    },
+    "providerFilters": {
+      "all": "All",
+      "free": "Free tier",
+      "trial": "Trial",
+      "local": "Local",
+      "vision": "Vision",
+      "coding": "Coding",
+      "reasoning": "Reasoning",
+      "deprecated": "Deprecated"
+    },
+    "tiers": {
+      "free": "Free tier",
+      "trial": "Trial",
+      "paid": "Paid",
+      "local": "Local"
+    },
+    "hosting": {
+      "local": "Local",
+      "remote": "Remote"
+    },
+    "status": {
+      "active": "Active",
+      "activeUnavailable": "Active (unreachable)",
+      "configured": "Inactive",
+      "available": "Available",
+      "unavailable": "Unavailable"
+    },
+    "empty": {
+      "title": "No matching models",
+      "description": "Try adjusting your search or capability filter, or connect a local or remote provider in Settings."
+    },
+    "noConnected": {
+      "title": "No active providers connected",
+      "description": "Local Ollama models appear in Model Catalog automatically when available. Configure remote or optional local providers in Settings."
+    },
+    "noProviders": {
+      "title": "No providers match your filter",
+      "description": "Clear the filter or add a custom OpenAI-compatible provider in Settings."
+    },
+    "detail": {
+      "availability": "Availability",
+      "hosting": "Hosting",
+      "tier": "Inference tier",
+      "context": "Context window",
+      "openWeight": "Open-weight",
+      "tools": "Tool calling",
+      "capabilities": "Capabilities",
+      "metadataNote": "Metadata is sourced directly from installed model records and provider manifests. Unknown values are shown honestly when a provider does not publish them."
+    }
   }
 }
