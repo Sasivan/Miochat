@@ -148,7 +148,7 @@ export default defineConfig({
   },
   server: {
     host: false, // Allow --host flag to override
-    port: 5173, // Default port, can be overridden by --port flag
+    port: Number(process.env.VITE_DEV_PORT) || 5173, // Default port, can be overridden by VITE_DEV_PORT or --port flag
     proxy: {
       '/api': {
         target: API_BASE_URL,

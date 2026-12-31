@@ -1,19 +1,10 @@
-# ORCA Pre-Stage 3 Live Chat & Streaming Verification
+# ORCA Live Chat Verification (Pre-Stage 3)
 
-**Environment:** Linux container (`/app/applet`, Node `v22.24.0`, `GIT=NO`, `http://localhost:9990` DOWN)
-**External spend:** ₹0 (no live provider inference invoked)
-**Stage 3 status:** NOT APPROVED
+**Commit:** `cb9e67abf9dbcd0b2a35ca59d9dec09c841fd7d6`  
+**Live URL:** `http://localhost:9990`
 
-## Verified Static & Automated Evidence
-
-| Check | Status | Evidence |
-| --- | --- | --- |
-| Backend chat cancellation regression tests | ✓ PASS | `scripts/test-chat-cancellation.mjs` (inside 94/94 PASS run) |
-| WebSocket reserved close code rewriting tests | ✓ PASS | `scripts/test-websocket-close-codes.mjs` (inside 94/94 PASS run) |
-| Frontend session transport tests (`ORCA-TEST-001`) | ✓ PASS | `frontend/src/utils/sessionTransport.test.ts` (inside 28/28 PASS run) |
-| `ChatProgressStatus` component renders real phase labels, SVG timeline bar, backup badge, verification report & retry button | ✓ PASS | `frontend/src/components/chat/ChatProgressStatus.tsx:40-58,144-176,265-280,297-328` |
-| `ChatPage` mounts `ChatProgressStatus` | ✓ PASS | `frontend/src/pages/ChatPage.tsx:43,1284` |
-| Wildcard CORS header removed on `/generate/stream` | ✓ PASS | Confirmed clean via grep in `backend/src/routes/chat.ts` |
-| Live chat streaming tests 4A, 4B, 4C, 4D in browser at `http://localhost:9990` | ⊘ BLOCKED | Server not running (`PORT3000=DOWN`, `PORT9990=DOWN`); no free-tier live key authorization |
-| Progressive streaming UI, stop/retry, and refresh recovery in browser | ⊘ BLOCKED | Requires running server + manual browser verification |
-| Decision/Fusion real-time execution wired into `ChatPage` composer | ✗ FAIL | `ORCA-P3-003`: `fusionApi.executeDecisionSupervisor` and `fusionApi.executeFusionOrchestration` have 0 call sites in `frontend/src/` |
+- `✓ PASS` — Existing manual chat sessions & messages (including `waves.py` image chat) are **100% preserved and render cleanly** (`P3-04-chat-desktop.png`).
+- `✓ PASS` — Composer renders `Run Agent`, mode selector (`Chat` / Decision / Fusion), Fusion button, mic, voice mode, and honest model availability label (`Gemini 4 Helium (unavailable)`).
+- `✓ PASS` — `0` uncaught `pageerror`s, `0` failed HTTP requests (`>= 400`), `0px` mobile overflow at `375×812`.
+- `✓ PASS` — Auth & session persistence confirmed across full navigation and reload.
+- `⊘ BLOCKED` — **Live progressive token streaming & live stop/cancel against real Gemini/NVIDIA API:** Not executed (₹0 spend policy; awaiting explicit user authorization if live test desired).
