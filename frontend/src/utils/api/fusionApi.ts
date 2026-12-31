@@ -159,6 +159,267 @@ export const fusionApi = {
     );
     return response.data;
   },
+
+  getCatalog: async (params?: {
+    search?: string;
+    providerId?: string;
+    capability?: string;
+    pricingTier?: string;
+    availability?: string;
+    includeUnavailable?: boolean;
+    minContextWindow?: number;
+    selectedDeploymentKey?: string;
+  }): Promise<ApiResponse<UnifiedCatalogSnapshot>> => {
+    if (isDemoMode()) {
+      return createDemoResponse<UnifiedCatalogSnapshot>({
+        generatedAt: new Date().toISOString(),
+        totalDeployments: 0,
+        availableDeployments: 0,
+        unavailableDeployments: 0,
+        familyCount: 0,
+        families: [],
+        deployments: [],
+        selectedDeploymentKey: null,
+      });
+    }
+    const response = await api.get('/fusion/catalog', { params });
+    return response.data;
+  },
+
+  getRoles: async (): Promise<ApiResponse<ModelRoleView[]>> => {
+    if (isDemoMode()) return createDemoResponse<ModelRoleView[]>([]);
+    const response = await api.get('/fusion/roles');
+    return response.data;
+  },
+
+  getRoleFallbacks: async (): Promise<ApiResponse<RoleFallbackEventView[]>> => {
+    if (isDemoMode()) return createDemoResponse<RoleFallbackEventView[]>([]);
+    const response = await api.get('/fusion/roles/fallbacks');
+    return response.data;
+  },
+
+  updateRole: async (
+    role: string,
+    payload: {
+      mode: 'automatic' | 'pinned';
+      primaryDeploymentKey?: string | null;
+      backupDeploymentKeys?: string[];
+      preferredProviders?: string[];
+      capabilityFilters?: string[];
+      workerBackupPools?: Record<string, string[]>;
+    }
+  ): Promise<ApiResponse<unknown>> => {
+    const response = await api.put(
+      `/fusion/roles/${encodeURIComponent(role)}`,
+      payload
+    );
+    return response.data;
+  },
+
+  resetRole: async (
+    role: string
+  ): Promise<ApiResponse<{ reset: boolean; role: string }>> => {
+    const response = await api.post(
+      `/fusion/roles/${encodeURIComponent(role)}/reset`
+    );
+    return response.data;
+  },
+
+  resetAllRoles: async (): Promise<ApiResponse<{ reset: boolean }>> => {
+    const response = await api.post('/fusion/roles/reset-all');
+    return response.data;
+  },
+
+  executeDecisionSupervisor: async (payload: {
+    prompt: string;
+    requiredCapabilities?: CapabilityName[];
+    maxCorrectionCycles?: number;
+    maxWorkerCalls?: number;
+    supervisorPrimaryKey?: string;
+    supervisorBackupKeys?: string[];
+    workerPoolKeys?: string[];
+    images?: string[];
+    allowExternalMedia?: boolean;
+    executionId?: string;
+  }): Promise<ApiResponse<SupervisorExecutionView>> => {
+    const response = await api.post('/fusion/decision/execute', payload);
+    return response.data;
+  },
+
+  executeFusionOrchestration: async (payload: {
+    prompt: string;
+    requiredCapabilities?: CapabilityName[];
+    maxConcurrency?: number;
+    allowExtendedConcurrency?: boolean;
+    includeJudge?: boolean;
+    includeSynthesis?: boolean;
+    supervisorPrimaryKey?: string;
+    supervisorBackupKeys?: string[];
+    workerPoolKeys?: string[];
+    images?: string[];
+    allowExternalMedia?: boolean;
+    executionId?: string;
+  }): Promise<ApiResponse<SupervisorExecutionView>> => {
+    const response = await api.post('/fusion/supervisor/execute', payload);
+    return response.data;
+  },
+
+  listSupervisorExecutions: async (): Promise<
+    ApiResponse<SupervisorExecutionView[]>
+  > => {
+    if (isDemoMode()) return createDemoResponse<SupervisorExecutionView[]>([]);
+    const response = await api.get('/fusion/supervisor/executions');
+    return response.data;
+  },
+
+  cancelSupervisorExecution: async (
+    executionId: string
+  ): Promise<ApiResponse<{ cancelled: boolean }>> => {
+    const response = await api.post(
+      `/fusion/supervisor/executions/${encodeURIComponent(executionId)}/cancel`
+    );
+    return response.data;
+  },
 };
+
+export interface ModelDeploymentView {
+  deploymentKey: string;
+  familyId: string;
+  familyDisplayName: string;
+  vendor: string;
+  version: string | null;
+  providerId: string;
+  providerName: string;
+  providerModelId: string;
+  endpoint: string | null;
+  credentialRefLabel: string;
+  region: string | null;
+  apiCompatibility: string;
+  availability:
+    'available' | 'unavailable' | 'degraded' | 'quarantined' | 'unknown';
+  availabilityReason: string | null;
+  selectedByRouter: boolean;
+  deprecated: boolean;
+  capabilities: {
+    contextWindow: number | null;
+    maxOutputTokens: number | null;
+    inputModalities: string[];
+    outputModalities: string[];
+    pricing: { tier: string; source: string; verifiedAt: string | null };
+    observedLatencyMs: number | null;
+    verificationStatus: string;
+    confidence: number;
+  };
+}
+
+export interface CanonicalModelFamilyView {
+  familyId: string;
+  displayName: string;
+  vendor: string;
+  version: string | null;
+  deploymentCount: number;
+  availableDeploymentCount: number;
+  unavailableDeploymentCount: number;
+  hasCapabilityVariance: boolean;
+  deployments: ModelDeploymentView[];
+}
+
+export interface UnifiedCatalogSnapshot {
+  generatedAt: string;
+  totalDeployments: number;
+  availableDeployments: number;
+  unavailableDeployments: number;
+  familyCount: number;
+  families: CanonicalModelFamilyView[];
+  deployments: ModelDeploymentView[];
+  selectedDeploymentKey: string | null;
+}
+
+export interface ModelRoleView {
+  role: string;
+  label: string;
+  description: string;
+  isPool: boolean;
+  requiredCapabilities: string[];
+  minContextWindow?: number;
+  assignment: {
+    role: string;
+    mode: 'automatic' | 'pinned';
+    primaryDeploymentKey: string | null;
+    backupDeploymentKeys: string[];
+    preferredProviders: string[];
+    capabilityFilters: string[];
+    workerBackupPools?: Record<string, string[]>;
+    updatedAt: string;
+  };
+  resolvedPrimary: string | null;
+  resolvedBackups: string[];
+  recommendationReasons: string[];
+}
+
+export interface RoleFallbackEventView {
+  role: string;
+  fromDeploymentKey: string;
+  toDeploymentKey: string;
+  reason: string;
+  at: string;
+}
+
+export interface SupervisorWorkerView {
+  taskId: string;
+  title: string;
+  description: string;
+  selectedDeploymentKey: string | null;
+  actualDeploymentKey: string | null;
+  backupPool: string[];
+  backupActivated: boolean;
+  status: string;
+  startedAtMs: number | null;
+  finishedAtMs: number | null;
+  latencyMs: number | null;
+  summary: string | null;
+  output: string | null;
+  errors: string[];
+  untrustedInjectionSuspected?: boolean;
+  untrustedFlags?: string[];
+}
+
+export interface SupervisorExecutionView {
+  executionId: string;
+  mode: 'decision_supervisor' | 'fusion';
+  status: string;
+  createdAt: string;
+  finishedAt: string | null;
+  planSummary: string;
+  supervisorPrimaryKey: string | null;
+  supervisorActualKey: string | null;
+  supervisorBackupActivated: boolean;
+  stoppingReason: string;
+  correctionCyclesCompleted: number;
+  mockExecution: boolean;
+  workers: SupervisorWorkerView[];
+  finalOutput: string | null;
+  integration?: {
+    evidence: string[];
+    agreements: string[];
+    contradictions: string[];
+    duplicates: string[];
+    missingSubtasks: string[];
+    failedOrIncompleteSubtasks: string[];
+    integratedResult: string | null;
+    verificationOutcome: string;
+    verificationNotes: string[];
+  };
+  events: Array<{
+    seq: number;
+    phase: string;
+    message: string;
+    at: string;
+    taskId?: string;
+    deploymentKey?: string;
+    nextDeploymentKey?: string;
+    backupActivated?: boolean;
+  }>;
+}
 
 export default fusionApi;

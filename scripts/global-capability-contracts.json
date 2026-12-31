@@ -402,6 +402,90 @@
           "mount": "/api/fusion",
           "method": "POST",
           "path": "/executions/:executionId/cancel"
+        },
+        {
+          "file": "backend/src/routes/fusion.ts",
+          "mount": "/api/fusion",
+          "method": "GET",
+          "path": "/catalog"
+        },
+        {
+          "file": "backend/src/routes/fusion.ts",
+          "mount": "/api/fusion",
+          "method": "GET",
+          "path": "/roles"
+        },
+        {
+          "file": "backend/src/routes/fusion.ts",
+          "mount": "/api/fusion",
+          "method": "GET",
+          "path": "/roles/fallbacks"
+        },
+        {
+          "file": "backend/src/routes/fusion.ts",
+          "mount": "/api/fusion",
+          "method": "POST",
+          "path": "/roles/reset-all"
+        },
+        {
+          "file": "backend/src/routes/fusion.ts",
+          "mount": "/api/fusion",
+          "method": "PUT",
+          "path": "/roles/:role"
+        },
+        {
+          "file": "backend/src/routes/fusion.ts",
+          "mount": "/api/fusion",
+          "method": "POST",
+          "path": "/roles/:role/reset"
+        },
+        {
+          "file": "backend/src/routes/fusion.ts",
+          "mount": "/api/fusion",
+          "method": "POST",
+          "path": "/decision/execute"
+        },
+        {
+          "file": "backend/src/routes/fusion.ts",
+          "mount": "/api/fusion",
+          "method": "GET",
+          "path": "/decision/executions"
+        },
+        {
+          "file": "backend/src/routes/fusion.ts",
+          "mount": "/api/fusion",
+          "method": "GET",
+          "path": "/decision/executions/:executionId"
+        },
+        {
+          "file": "backend/src/routes/fusion.ts",
+          "mount": "/api/fusion",
+          "method": "POST",
+          "path": "/decision/executions/:executionId/cancel"
+        },
+        {
+          "file": "backend/src/routes/fusion.ts",
+          "mount": "/api/fusion",
+          "method": "POST",
+          "path": "/supervisor/execute"
+        },
+        {
+          "file": "backend/src/routes/fusion.ts",
+          "mount": "/api/fusion",
+          "method": "GET",
+          "path": "/supervisor/executions"
+        },
+        {
+          "file": "backend/src/routes/fusion.ts",
+          "mount": "/api/fusion",
+          "method": "GET",
+          "path": "/supervisor/executions/:executionId"
+        },
+        {
+          "file": "backend/src/routes/fusion.ts",
+          "mount": "/api/fusion",
+          "method": "POST",
+          "path": "/supervisor/executions/:executionId/cancel"
         }
       ],
       "websocketRoutes": [

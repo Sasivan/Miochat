@@ -170,6 +170,7 @@ export const enqueueDurableChatGeneration = async (input: {
     providerId?: string | null;
   };
   compare?: boolean;
+  allowExternalMedia?: boolean;
   signal: AbortSignal;
 }): Promise<QueuedChatGeneration> => {
   const response = await authorizedFetch(
@@ -194,6 +195,9 @@ export const enqueueDurableChatGeneration = async (input: {
         originalMessageId: input.originalMessageId,
         ...(input.modelOverride ? { modelOverride: input.modelOverride } : {}),
         ...(input.compare ? { compare: true } : {}),
+        ...(input.allowExternalMedia === true
+          ? { allowExternalMedia: true }
+          : {}),
       }),
     }
   );
@@ -226,7 +230,22 @@ const consumeSse = async (
       if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
     }
     if (!Number.isSafeInteger(eventCursor) || !data.length) return;
-    const payload = JSON.parse(data.join('\n')) as Record<string, unknown>;
+    let payload: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(data.join('\n'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return;
+      }
+      payload = parsed as Record<string, unknown>;
+    } catch {
+      onEvent(eventCursor as number, {
+        type: 'error',
+        error: 'Received malformed event frame from chat stream.',
+      });
+      cursor = eventCursor as number;
+      terminal = true;
+      return;
+    }
     const deliveredCursor = eventCursor as number;
     const deliveredTerminal =
       payload.type === 'done' || payload.type === 'error';
@@ -268,6 +287,8 @@ export const streamDurableChatGeneration = async (input: {
   // IDs remain global, so reconnects may legitimately jump over other turns.
   let after = 0;
   let failures = 0;
+  let nonTerminalCloses = 0;
+  const MAX_NON_TERMINAL_CLOSES = 4;
   while (!input.signal.aborted) {
     const url = new URL(
       `${API_BASE_URL}/chat/sessions/${encodeURIComponent(input.sessionId)}/events`,
@@ -283,12 +304,23 @@ export const streamDurableChatGeneration = async (input: {
         signal: input.signal,
       });
       if (!response.ok) throw await errorFrom(response);
+      const prevCursor = after;
       const result = await consumeSse(response, (cursor, payload) => {
         input.onEvent(payload);
         after = cursor;
       });
       if (result.terminal) return;
-      failures = 0;
+      if (after > prevCursor) {
+        failures = 0;
+        nonTerminalCloses = 0;
+      } else {
+        nonTerminalCloses += 1;
+        if (nonTerminalCloses >= MAX_NON_TERMINAL_CLOSES) {
+          throw new Error(
+            'Chat stream ended repeatedly without a completion event. Please retry.'
+          );
+        }
+      }
     } catch (error) {
       if (input.signal.aborted) throw error;
       failures += 1;

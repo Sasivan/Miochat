@@ -31,3 +31,7 @@ export * from './modelIntelligence.js';
 export * from './decisionRouting.js';
 export * from './evaluationHarness.js';
 export * from './fusion.js';
+export * from './deploymentRegistry.js';
+export * from './failoverEngine.js';
+export * from './modelRoles.js';
+export * from './supervisor.js';

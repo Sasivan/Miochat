@@ -20,15 +20,23 @@ import rateLimit from '../middleware/sharedRateLimit.js';
 import { authenticate, type AuthenticatedRequest } from '../middleware/auth.js';
 import {
   ALL_DECISION_ROUTING_MODES,
+  ALL_MODEL_ROLES,
   ALL_TASK_CATEGORIES,
   defaultFusionService,
+  defaultSupervisorService,
   FusionError,
   type CapabilityName,
   type DecisionRoutingMode,
+  type DeploymentAvailabilityStatus,
+  type ModelRoleId,
   type PricingTierClassification,
   type TaskCategory,
 } from '../services/gateway/index.js';
-import { attachDefaultFusionBridge } from '../services/gateway/fusionBridge.js';
+import {
+  attachDefaultFusionBridge,
+  createAuthorizedSupervisorInvoker,
+  syncUnifiedCatalogForUser,
+} from '../services/gateway/fusionBridge.js';
 import { getErrorMessage } from '../types/index.js';
 import { createLogger } from '../utils/logger.js';
 
@@ -351,6 +359,436 @@ router.post(
       res.json({ success: true, data: result });
     } catch (error) {
       handleFusionError(res, error, 'Failed to cancel Fusion execution');
+    }
+  }
+);
+
+const VALID_ROLES = new Set<string>(ALL_MODEL_ROLES);
+const VALID_AVAILABILITY = new Set<DeploymentAvailabilityStatus>([
+  'available',
+  'unavailable',
+  'degraded',
+  'quarantined',
+  'unknown',
+]);
+const VALID_PRICING_TIERS = new Set<PricingTierClassification>([
+  'free_hosted',
+  'free_trial',
+  'paid',
+  'local',
+  'open_weight',
+  'unknown',
+]);
+
+router.get('/catalog', async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = actorId(req);
+    await syncUnifiedCatalogForUser(userId, defaultSupervisorService);
+    const rawAvail =
+      typeof req.query.availability === 'string'
+        ? req.query.availability.trim()
+        : '';
+    const rawTier =
+      typeof req.query.pricingTier === 'string'
+        ? req.query.pricingTier.trim()
+        : '';
+    const minCtxRaw = Number(req.query.minContextWindow);
+    const snapshot = defaultSupervisorService.deploymentRegistry.queryCatalog(
+      defaultSupervisorService.intelligence,
+      {
+        search:
+          typeof req.query.search === 'string' ? req.query.search : undefined,
+        providerId:
+          typeof req.query.providerId === 'string' &&
+          req.query.providerId.trim()
+            ? req.query.providerId.trim()
+            : undefined,
+        capability:
+          typeof req.query.capability === 'string' &&
+          req.query.capability.trim()
+            ? (req.query.capability.trim() as
+                CapabilityName | 'image_out' | 'embedding')
+            : undefined,
+        pricingTier: VALID_PRICING_TIERS.has(
+          rawTier as PricingTierClassification
+        )
+          ? (rawTier as PricingTierClassification)
+          : undefined,
+        availability: VALID_AVAILABILITY.has(
+          rawAvail as DeploymentAvailabilityStatus
+        )
+          ? (rawAvail as DeploymentAvailabilityStatus)
+          : undefined,
+        includeUnavailable: req.query.includeUnavailable !== 'false',
+        minContextWindow:
+          Number.isFinite(minCtxRaw) && minCtxRaw > 0 ? minCtxRaw : undefined,
+        selectedDeploymentKey:
+          typeof req.query.selectedDeploymentKey === 'string' &&
+          req.query.selectedDeploymentKey.trim()
+            ? req.query.selectedDeploymentKey.trim()
+            : undefined,
+      }
+    );
+    res.json({ success: true, data: snapshot });
+  } catch (error) {
+    handleFusionError(res, error, 'Failed to load unified deployment catalog');
+  }
+});
+
+router.get('/roles', async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = actorId(req);
+    await syncUnifiedCatalogForUser(userId, defaultSupervisorService);
+    const deployments =
+      defaultSupervisorService.deploymentRegistry.getDeployments(
+        defaultSupervisorService.intelligence
+      );
+    const roles = defaultSupervisorService.roleRegistry.describeAllRoles(
+      userId,
+      deployments,
+      defaultSupervisorService.router
+    );
+    res.json({ success: true, data: roles });
+  } catch (error) {
+    handleFusionError(res, error, 'Failed to load model role assignments');
+  }
+});
+
+router.get('/roles/fallbacks', (req: AuthenticatedRequest, res) => {
+  try {
+    const history = defaultSupervisorService.roleRegistry.getFallbackHistory(
+      actorId(req)
+    );
+    res.json({ success: true, data: history });
+  } catch (error) {
+    handleFusionError(res, error, 'Failed to load role fallback history');
+  }
+});
+
+router.post('/roles/reset-all', (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = actorId(req);
+    defaultSupervisorService.roleRegistry.resetAll(userId);
+    res.json({ success: true, data: { reset: true } });
+  } catch (error) {
+    handleFusionError(res, error, 'Failed to reset model roles');
+  }
+});
+
+router.put('/roles/:role', (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = actorId(req);
+    const role = param(req.params.role);
+    if (!VALID_ROLES.has(role)) {
+      res.status(400).json({ success: false, error: 'Unknown model role' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const mode = body.mode === 'pinned' ? 'pinned' : 'automatic';
+    const assignment = defaultSupervisorService.roleRegistry.setAssignment(
+      userId,
+      role as ModelRoleId,
+      {
+        mode,
+        primaryDeploymentKey:
+          typeof body.primaryDeploymentKey === 'string'
+            ? body.primaryDeploymentKey.trim() || null
+            : null,
+        backupDeploymentKeys: Array.isArray(body.backupDeploymentKeys)
+          ? body.backupDeploymentKeys.filter(
+              (k): k is string => typeof k === 'string' && k.trim().length > 0
+            )
+          : [],
+        preferredProviders: Array.isArray(body.preferredProviders)
+          ? body.preferredProviders.filter(
+              (p): p is string => typeof p === 'string' && p.trim().length > 0
+            )
+          : [],
+        capabilityFilters: Array.isArray(body.capabilityFilters)
+          ? body.capabilityFilters.filter(
+              (c): c is string => typeof c === 'string' && c.trim().length > 0
+            )
+          : [],
+        workerBackupPools:
+          body.workerBackupPools &&
+          typeof body.workerBackupPools === 'object' &&
+          !Array.isArray(body.workerBackupPools)
+            ? Object.fromEntries(
+                Object.entries(
+                  body.workerBackupPools as Record<string, unknown>
+                )
+                  .filter(([, val]) => Array.isArray(val))
+                  .map(([slot, val]) => [
+                    slot,
+                    (val as unknown[]).filter(
+                      (k): k is string =>
+                        typeof k === 'string' && k.trim().length > 0
+                    ),
+                  ])
+              )
+            : undefined,
+      }
+    );
+    res.json({ success: true, data: assignment });
+  } catch (error) {
+    handleFusionError(res, error, 'Failed to update model role');
+  }
+});
+
+router.post('/roles/:role/reset', (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = actorId(req);
+    const role = param(req.params.role);
+    if (!VALID_ROLES.has(role)) {
+      res.status(400).json({ success: false, error: 'Unknown model role' });
+      return;
+    }
+    defaultSupervisorService.roleRegistry.resetRole(
+      userId,
+      role as ModelRoleId
+    );
+    res.json({ success: true, data: { reset: true, role } });
+  } catch (error) {
+    handleFusionError(res, error, 'Failed to reset model role');
+  }
+});
+
+router.post('/decision/execute', async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = actorId(req);
+    await syncUnifiedCatalogForUser(userId, defaultSupervisorService);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+    if (!prompt.trim()) {
+      res.status(400).json({ success: false, error: 'prompt is required' });
+      return;
+    }
+    const record = await defaultSupervisorService.executeDecisionSupervisor(
+      userId,
+      {
+        prompt,
+        requiredCapabilities: Array.isArray(body.requiredCapabilities)
+          ? body.requiredCapabilities.filter(
+              (c): c is CapabilityName => typeof c === 'string'
+            )
+          : undefined,
+        minContextTokens:
+          typeof body.minContextTokens === 'number'
+            ? body.minContextTokens
+            : undefined,
+        supervisorPrimaryKey:
+          typeof body.supervisorPrimaryKey === 'string'
+            ? body.supervisorPrimaryKey
+            : undefined,
+        supervisorBackupKeys: Array.isArray(body.supervisorBackupKeys)
+          ? body.supervisorBackupKeys.filter(
+              (k): k is string => typeof k === 'string'
+            )
+          : undefined,
+        workerPoolKeys: Array.isArray(body.workerPoolKeys)
+          ? body.workerPoolKeys.filter(
+              (k): k is string => typeof k === 'string'
+            )
+          : undefined,
+        maxCorrectionCycles:
+          typeof body.maxCorrectionCycles === 'number'
+            ? body.maxCorrectionCycles
+            : undefined,
+        maxWorkerCalls:
+          typeof body.maxWorkerCalls === 'number'
+            ? body.maxWorkerCalls
+            : undefined,
+        maxTotalTimeoutMs:
+          typeof body.maxTotalTimeoutMs === 'number'
+            ? body.maxTotalTimeoutMs
+            : undefined,
+        maxRetriesPerStep:
+          typeof body.maxRetriesPerStep === 'number'
+            ? body.maxRetriesPerStep
+            : undefined,
+        workerTimeoutMs:
+          typeof body.workerTimeoutMs === 'number'
+            ? body.workerTimeoutMs
+            : undefined,
+        executionId:
+          typeof body.executionId === 'string' ? body.executionId : undefined,
+        images: Array.isArray(body.images)
+          ? body.images.filter((img): img is string => typeof img === 'string')
+          : undefined,
+        allowExternalMedia: body.allowExternalMedia === true,
+      },
+      body.mockExecution === true
+        ? undefined
+        : { invoker: createAuthorizedSupervisorInvoker(userId) }
+    );
+    res.status(201).json({ success: true, data: record });
+  } catch (error) {
+    handleFusionError(res, error, 'Failed to execute Decision Supervisor');
+  }
+});
+
+router.get('/decision/executions', (req: AuthenticatedRequest, res) => {
+  try {
+    const items = defaultSupervisorService.listExecutions(
+      actorId(req),
+      'decision_supervisor'
+    );
+    res.json({ success: true, data: items });
+  } catch (error) {
+    handleFusionError(res, error, 'Failed to list Decision executions');
+  }
+});
+
+router.get(
+  '/decision/executions/:executionId',
+  (req: AuthenticatedRequest, res) => {
+    try {
+      const record = defaultSupervisorService.getExecution(
+        actorId(req),
+        param(req.params.executionId)
+      );
+      if (!record || record.mode !== 'decision_supervisor') {
+        res
+          .status(404)
+          .json({ success: false, error: 'Decision execution not found' });
+        return;
+      }
+      res.json({ success: true, data: record });
+    } catch (error) {
+      handleFusionError(res, error, 'Failed to load Decision execution');
+    }
+  }
+);
+
+router.post(
+  '/decision/executions/:executionId/cancel',
+  (req: AuthenticatedRequest, res) => {
+    try {
+      const result = defaultSupervisorService.cancelExecution(
+        actorId(req),
+        param(req.params.executionId)
+      );
+      res.json({ success: true, data: result });
+    } catch (error) {
+      handleFusionError(res, error, 'Failed to cancel Decision execution');
+    }
+  }
+);
+
+router.post('/supervisor/execute', async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = actorId(req);
+    await syncUnifiedCatalogForUser(userId, defaultSupervisorService);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+    if (!prompt.trim()) {
+      res.status(400).json({ success: false, error: 'prompt is required' });
+      return;
+    }
+    const record = await defaultSupervisorService.executeFusionOrchestration(
+      userId,
+      {
+        prompt,
+        requiredCapabilities: Array.isArray(body.requiredCapabilities)
+          ? body.requiredCapabilities.filter(
+              (c): c is CapabilityName => typeof c === 'string'
+            )
+          : undefined,
+        minContextTokens:
+          typeof body.minContextTokens === 'number'
+            ? body.minContextTokens
+            : undefined,
+        supervisorPrimaryKey:
+          typeof body.supervisorPrimaryKey === 'string'
+            ? body.supervisorPrimaryKey
+            : undefined,
+        supervisorBackupKeys: Array.isArray(body.supervisorBackupKeys)
+          ? body.supervisorBackupKeys.filter(
+              (k): k is string => typeof k === 'string'
+            )
+          : undefined,
+        workerPoolKeys: Array.isArray(body.workerPoolKeys)
+          ? body.workerPoolKeys.filter(
+              (k): k is string => typeof k === 'string'
+            )
+          : undefined,
+        maxConcurrency:
+          typeof body.maxConcurrency === 'number'
+            ? body.maxConcurrency
+            : undefined,
+        allowExtendedConcurrency: body.allowExtendedConcurrency === true,
+        maxTotalTimeoutMs:
+          typeof body.maxTotalTimeoutMs === 'number'
+            ? body.maxTotalTimeoutMs
+            : undefined,
+        maxRetriesPerStep:
+          typeof body.maxRetriesPerStep === 'number'
+            ? body.maxRetriesPerStep
+            : undefined,
+        workerTimeoutMs:
+          typeof body.workerTimeoutMs === 'number'
+            ? body.workerTimeoutMs
+            : undefined,
+        includeJudge: body.includeJudge === true,
+        includeSynthesis: body.includeSynthesis !== false,
+        executionId:
+          typeof body.executionId === 'string' ? body.executionId : undefined,
+        images: Array.isArray(body.images)
+          ? body.images.filter((img): img is string => typeof img === 'string')
+          : undefined,
+        allowExternalMedia: body.allowExternalMedia === true,
+      },
+      body.mockExecution === true
+        ? undefined
+        : { invoker: createAuthorizedSupervisorInvoker(userId) }
+    );
+    res.status(201).json({ success: true, data: record });
+  } catch (error) {
+    handleFusionError(res, error, 'Failed to execute Fusion orchestration');
+  }
+});
+
+router.get('/supervisor/executions', (req: AuthenticatedRequest, res) => {
+  try {
+    const items = defaultSupervisorService.listExecutions(actorId(req));
+    res.json({ success: true, data: items });
+  } catch (error) {
+    handleFusionError(res, error, 'Failed to list supervisor executions');
+  }
+});
+
+router.get(
+  '/supervisor/executions/:executionId',
+  (req: AuthenticatedRequest, res) => {
+    try {
+      const record = defaultSupervisorService.getExecution(
+        actorId(req),
+        param(req.params.executionId)
+      );
+      if (!record) {
+        res
+          .status(404)
+          .json({ success: false, error: 'Supervisor execution not found' });
+        return;
+      }
+      res.json({ success: true, data: record });
+    } catch (error) {
+      handleFusionError(res, error, 'Failed to load supervisor execution');
+    }
+  }
+);
+
+router.post(
+  '/supervisor/executions/:executionId/cancel',
+  (req: AuthenticatedRequest, res) => {
+    try {
+      const result = defaultSupervisorService.cancelExecution(
+        actorId(req),
+        param(req.params.executionId)
+      );
+      res.json({ success: true, data: result });
+    } catch (error) {
+      handleFusionError(res, error, 'Failed to cancel supervisor execution');
     }
   }
 );

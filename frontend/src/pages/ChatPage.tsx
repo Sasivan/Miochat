@@ -36,10 +36,12 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { ChatMessages } from '@/components/ChatMessages';
-import { ChatInput } from '@/components/ChatInput';
+import { ChatInput, type ComposerExecutionMode } from '@/components/ChatInput';
 import { VoiceModeOverlay } from '@/components/VoiceModeOverlay';
 import { ChatControlsPanel } from '@/components/ChatControlsPanel';
 import { FusionPanel } from '@/components/chat/FusionPanel';
+import { ChatProgressStatus } from '@/components/chat/ChatProgressStatus';
+import { fusionApi, type SupervisorExecutionView } from '@/utils/api/fusionApi';
 import { ConnectModels } from '@/components/ConnectModels';
 import { ChatSourcesPanel } from '@/components/ChatSourcesPanel';
 import { CodeAwareTextarea } from '@/components/CodeAwareTextarea';
@@ -216,11 +218,19 @@ export const ChatPage: React.FC = () => {
     streamingMessage,
     streamingThinking,
     streamingMessageId,
+    generationProgress,
     toolActivities,
     activeToolCalls,
     pendingToolApproval,
     decideToolApproval,
   } = useChat(currentSession?.id || '');
+  const [supervisorBusy, setSupervisorBusy] = useState(false);
+  const [supervisorExecution, setSupervisorExecution] =
+    useState<SupervisorExecutionView | null>(null);
+  const [supervisorError, setSupervisorError] = useState<string | null>(null);
+  const activeSupervisorIdRef = useRef<string | null>(null);
+  const addMessage = useChatStore(state => state.addMessage);
+  const updateMessage = useChatStore(state => state.updateMessage);
   const currentPersona = getCurrentPersona();
   const selectedModelState = useMemo(
     () => ({
@@ -831,6 +841,16 @@ export const ChatPage: React.FC = () => {
     // Don't auto-create session on model change, let user click "New Chat"
   };
 
+  const handleCancelSupervisor = useCallback(async () => {
+    const id = activeSupervisorIdRef.current;
+    if (!id) return;
+    try {
+      await fusionApi.cancelSupervisorExecution(id);
+    } catch {
+      // Backend will return final state on completion.
+    }
+  }, []);
+
   const handleSendMessage = (
     message: string,
     images?: string[],
@@ -842,11 +862,107 @@ export const ChatPage: React.FC = () => {
       model: string;
       providerType?: string | null;
       providerId?: string | null;
-    }>
+    }>,
+    executionMeta?: {
+      mode: ComposerExecutionMode;
+      allowExternalMedia: boolean;
+    }
   ) => {
     if (!currentSession) return;
     triggerHapticFeedback('impact');
     setFollowUps(null);
+
+    if (
+      executionMeta &&
+      (executionMeta.mode === 'decision' || executionMeta.mode === 'fusion')
+    ) {
+      if (supervisorBusy) return;
+      const executionId = `sup-${generateId()}`;
+      activeSupervisorIdRef.current = executionId;
+      setSupervisorBusy(true);
+      setSupervisorError(null);
+      setSupervisorExecution({
+        executionId,
+        mode:
+          executionMeta.mode === 'decision' ? 'decision_supervisor' : 'fusion',
+        status: 'planning',
+        createdAt: new Date().toISOString(),
+        finishedAt: null,
+        planSummary:
+          executionMeta.mode === 'decision'
+            ? 'Submitting task to Decision Supervisor...'
+            : 'Submitting task to Fusion parallel workers...',
+        supervisorPrimaryKey: null,
+        supervisorActualKey: null,
+        supervisorBackupActivated: false,
+        stoppingReason: '',
+        correctionCyclesCompleted: 0,
+        mockExecution: false,
+        workers: [],
+        finalOutput: null,
+        events: [],
+      });
+
+      const sessionId = currentSession.id;
+      addMessage(sessionId, {
+        id: generateId(),
+        role: 'user',
+        content: message,
+        images,
+      });
+      const assistantMessageId = generateId();
+      addMessage(sessionId, {
+        id: assistantMessageId,
+        role: 'assistant',
+        content: '',
+      });
+
+      const runPromise =
+        executionMeta.mode === 'decision'
+          ? fusionApi.executeDecisionSupervisor({
+              prompt: message,
+              executionId,
+              images,
+              allowExternalMedia: executionMeta.allowExternalMedia,
+            })
+          : fusionApi.executeFusionOrchestration({
+              prompt: message,
+              executionId,
+              images,
+              allowExternalMedia: executionMeta.allowExternalMedia,
+              includeSynthesis: true,
+            });
+
+      void runPromise
+        .then(res => {
+          if (res.success && res.data) {
+            setSupervisorExecution(res.data);
+            const finalText =
+              res.data.finalOutput?.trim() ||
+              res.data.stoppingReason ||
+              `Execution ${res.data.status}.`;
+            updateMessage(sessionId, assistantMessageId, finalText);
+          } else {
+            const errMsg = res.error || 'Supervisor execution failed.';
+            setSupervisorError(errMsg);
+            updateMessage(sessionId, assistantMessageId, `Error: ${errMsg}`);
+          }
+        })
+        .catch((err: unknown) => {
+          const errMsg =
+            err instanceof Error ? err.message : 'Supervisor request failed.';
+          setSupervisorError(errMsg);
+          updateMessage(sessionId, assistantMessageId, `Error: ${errMsg}`);
+        })
+        .finally(() => {
+          activeSupervisorIdRef.current = null;
+          setSupervisorBusy(false);
+        });
+      return;
+    }
+
+    setSupervisorExecution(null);
+    setSupervisorError(null);
     sendMessage(
       message,
       images,
@@ -854,7 +970,8 @@ export const ChatPage: React.FC = () => {
       webSearch,
       tools,
       toolSelection,
-      compareTargets
+      compareTargets,
+      executionMeta?.allowExternalMedia
     );
   };
 
@@ -1277,6 +1394,26 @@ export const ChatPage: React.FC = () => {
               onFollowUpSelect={suggestion => handleSendMessage(suggestion)}
               className='flex-1'
             />
+            {(generationProgress || supervisorExecution || supervisorError) && (
+              <div className='mx-auto w-full max-w-3xl px-4 wide:max-w-none'>
+                <ChatProgressStatus
+                  phase={generationProgress?.phase}
+                  summary={generationProgress?.summary}
+                  execution={supervisorExecution}
+                  error={supervisorError ?? generationProgress?.error}
+                  onCancel={
+                    supervisorBusy
+                      ? () => void handleCancelSupervisor()
+                      : undefined
+                  }
+                  onRetry={
+                    generationProgress?.error && !supervisorExecution
+                      ? () => void regenerateLastMessage()
+                      : undefined
+                  }
+                />
+              </div>
+            )}
             {currentSession?.shared ? (
               <div
                 className='mx-auto mb-4 w-full max-w-3xl rounded-xl border wide:max-w-none border-black/6 bg-black/2 px-4 py-3 text-center text-[13px] text-gray-500 dark:border-white/8 dark:bg-white/3 dark:text-dark-600'
@@ -1289,10 +1426,15 @@ export const ChatPage: React.FC = () => {
             ) : (
               <ChatInput
                 onSendMessage={handleSendMessage}
-                onStopGeneration={stopGeneration}
+                onStopGeneration={
+                  supervisorBusy
+                    ? () => void handleCancelSupervisor()
+                    : stopGeneration
+                }
                 onCancelComparison={cancelComparison}
                 onOpenVoiceMode={() => setVoiceModeOpen(true)}
                 disabled={!currentSession}
+                supervisorBusy={supervisorBusy}
               />
             )}
           </div>

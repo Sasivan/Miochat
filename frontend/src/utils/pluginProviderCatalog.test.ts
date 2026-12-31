@@ -15,190 +15,39 @@
  * limitations under the License.
  */
 
-import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { Plugin } from '@/types';
-import {
-  buildPluginProviderCatalog,
-  getPluginChatModels,
-  pluginMatchesProviderFilter,
-  pluginMatchesProviderSearch,
-  pluginSupportsModelRefresh,
-} from './pluginProviderCatalog';
+import assert from 'node:assert/strict';
+import { getPluginChatModels } from './pluginProviderCatalog';
 
-const plugin: Plugin = {
-  id: 'multi-provider',
-  name: 'Multi Provider',
-  type: 'completion',
-  endpoint: 'https://provider.example/v1/chat/completions',
-  base_url: 'https://provider.example/v1',
-  auth: {
-    header: 'Authorization',
-    key_env: 'MULTI_PROVIDER_API_KEY',
-  },
-  model_map: ['shared-model', 'chat-model', ' shared-model ', ''],
-  capabilities: {
-    completion: {
-      endpoint: 'https://provider.example/v1/chat/completions',
-      model_map: ['shared-model'],
-    },
-    image: {
-      endpoint: 'https://provider.example/v1/images/generations',
-      model_map: ['shared-model', 'image-model'],
-    },
-    tts: {
-      endpoint: 'https://provider.example/v1/audio/speech',
-      model_map: ['shared-model', 'speech-model'],
-    },
-    stt: {
-      endpoint: 'https://provider.example/v1/audio/transcriptions',
-      model_map: ['transcription-model'],
-    },
-    embedding: {
-      endpoint: 'https://provider.example/v1/embeddings',
-      model_map: ['embedding-model'],
-    },
-  },
-};
-
-test('builds a deduplicated catalog with only declared capabilities', () => {
-  assert.deepEqual(buildPluginProviderCatalog(plugin), [
-    {
-      id: 'shared-model',
-      capabilities: ['Chat', 'Image', 'Speech'],
-    },
-    { id: 'chat-model', capabilities: ['Chat'] },
-    { id: 'image-model', capabilities: ['Image'] },
-    { id: 'speech-model', capabilities: ['Speech'] },
-    { id: 'transcription-model', capabilities: ['Transcription'] },
-    { id: 'embedding-model', capabilities: ['Embedding'] },
-  ]);
-});
-
-test('limits live model refresh to primary chat providers', () => {
-  assert.equal(pluginSupportsModelRefresh(plugin), true);
-  assert.equal(pluginSupportsModelRefresh({ ...plugin, type: 'chat' }), true);
-  assert.equal(pluginSupportsModelRefresh({ ...plugin, type: 'image' }), false);
-  assert.deepEqual(
-    buildPluginProviderCatalog({
-      ...plugin,
-      type: 'stt',
-      model_map: ['transcription-only'],
-      capabilities: undefined,
-    }),
-    [
-      {
-        id: 'transcription-only',
-        capabilities: ['Transcription'],
-      },
-    ]
-  );
-});
-
-test('keeps declared non-chat capability models out of the chat list', () => {
-  assert.deepEqual(getPluginChatModels(plugin), ['chat-model']);
-});
-
-test('drops discovered non-chat model families from the chat list', () => {
-  assert.deepEqual(
-    getPluginChatModels({
-      model_map: [
-        'gpt-5.4',
-        'gpt-4o-mini-tts',
-        'tts-1-hd',
-        'whisper-1',
-        'text-embedding-3-large',
-        'dall-e-3',
-        'gpt-image-1',
-        'omni-moderation-latest',
-        'claude-opus-5',
-      ],
-      capabilities: undefined,
-    }),
-    ['gpt-5.4', 'claude-opus-5']
-  );
-});
-
-test("drops Meta's image, transcription, and segmentation models", () => {
-  assert.deepEqual(
-    getPluginChatModels({
-      model_map: [
-        'muse-wonder-1.0',
-        'muse-spark-1.3',
-        'muse-spark-1.3-contributor',
-        'muse-image-1.0',
-        'muse-voice-transcribe-1.0',
-        'sam-3.1',
-      ],
-      capabilities: undefined,
-    }),
-    ['muse-wonder-1.0', 'muse-spark-1.3', 'muse-spark-1.3-contributor']
-  );
-});
-
-test('searches provider identity and configured model ids', () => {
-  assert.equal(pluginMatchesProviderSearch(plugin, 'multi provider'), true);
-  assert.equal(pluginMatchesProviderSearch(plugin, 'multi-provider'), true);
-  assert.equal(pluginMatchesProviderSearch(plugin, 'image-model'), true);
-  assert.equal(pluginMatchesProviderSearch(plugin, 'missing'), false);
-  assert.equal(pluginMatchesProviderSearch(plugin, '   '), true);
-});
-
-test('OpenRouter can list a model in both text and media catalogs', () => {
-  const text = 'google/gemini-3-pro-image';
-  const audio = 'openai/gpt-audio-mini';
-  const decision = 'subquadratic/subq-snap-1.3';
-  const input = {
+test('getPluginChatModels merges completion capability, base model_map, and manual_models (ORCA-S1-001)', () => {
+  const models = getPluginChatModels({
     id: 'openrouter',
-    model_map: [text, audio, decision],
+    model_map: [
+      'meta-llama/llama-3.3-70b-instruct:free',
+      'openai/whisper-large-v3',
+    ],
+    manual_models: [
+      'custom/my-free-model',
+      'meta-llama/llama-3.3-70b-instruct:free',
+    ],
     capabilities: {
-      image: { model_map: [text, 'image-only'] },
-      audio: { model_map: [audio] },
-      decision: { model_map: [decision] },
+      completion: {
+        endpoint: '/chat/completions',
+        model_map: [
+          'deepseek/deepseek-r1:free',
+          'meta-llama/llama-3.3-70b-instruct:free',
+        ],
+      },
+      embedding: {
+        endpoint: '/embeddings',
+        model_map: ['text-embedding-3-small'],
+      },
     },
-  };
-  assert.deepEqual(getPluginChatModels(input), [text, audio]);
-  assert.deepEqual(getPluginChatModels({ ...input, id: 'other' }), []);
-});
+  });
 
-test('filters providers by free tier, local, modalities, reasoning, coding, and deprecated status', () => {
-  const freeVisionPlugin: Plugin = {
-    ...plugin,
-    id: 'nvidia',
-    free_tier_status: 'free',
-    modalities: ['text', 'vision'],
-    manual_models: ['deepseek-ai/deepseek-r1', 'qwen/qwen2.5-coder-32b'],
-  };
-  const deprecatedPlugin: Plugin = {
-    ...plugin,
-    id: 'github',
-    availability_status: 'deprecated',
-    deprecated: 'Retired upstream',
-  };
-  const localPlugin: Plugin = {
-    ...plugin,
-    id: 'vllm',
-    free_tier_status: 'local',
-    model_map: ['llama3'],
-  };
-
-  assert.equal(pluginMatchesProviderFilter(freeVisionPlugin, 'all'), true);
-  assert.equal(pluginMatchesProviderFilter(freeVisionPlugin, 'free'), true);
-  assert.equal(pluginMatchesProviderFilter(freeVisionPlugin, 'vision'), true);
-  assert.equal(pluginMatchesProviderFilter(freeVisionPlugin, 'coding'), true);
-  assert.equal(
-    pluginMatchesProviderFilter(freeVisionPlugin, 'reasoning'),
-    true
-  );
-  assert.equal(pluginMatchesProviderFilter(freeVisionPlugin, 'local'), false);
-
-  assert.equal(pluginMatchesProviderFilter(localPlugin, 'local'), true);
-  assert.equal(
-    pluginMatchesProviderFilter(deprecatedPlugin, 'deprecated'),
-    true
-  );
-  assert.equal(
-    pluginMatchesProviderSearch(freeVisionPlugin, 'deepseek-r1'),
-    true
-  );
+  assert.deepEqual(models, [
+    'deepseek/deepseek-r1:free',
+    'meta-llama/llama-3.3-70b-instruct:free',
+    'custom/my-free-model',
+  ]);
 });

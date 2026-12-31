@@ -1332,18 +1332,32 @@ router.get(
               generationJob.id
             );
             if (
-              current?.state === 'cancelled' ||
-              current?.state === 'dead_letter'
+              !current ||
+              current.state === 'cancelled' ||
+              current.state === 'dead_letter'
             ) {
               await writeChatSseFrame(
                 res,
                 subscription?.cursor ?? afterCursor,
                 {
                   type: 'error',
-                  error:
-                    current.state === 'cancelled'
+                  error: !current
+                    ? 'Chat generation job is no longer available'
+                    : current.state === 'cancelled'
                       ? 'Chat generation was cancelled'
                       : current.errorSummary || 'Chat generation failed',
+                }
+              );
+              close();
+              return;
+            }
+            if (current.state === 'succeeded') {
+              await writeChatSseFrame(
+                res,
+                subscription?.cursor ?? afterCursor,
+                {
+                  type: 'done',
+                  recoveredFromJobState: true,
                 }
               );
               close();
@@ -1376,7 +1390,7 @@ router.post(
       ((payload: Record<string, unknown>) => Promise<void>) | undefined;
     try {
       const sessionId = req.params.sessionId as string;
-      const { message, options = {} } = req.body;
+      const { message, images, options = {} } = req.body;
 
       if (!message) {
         res.status(400).json({
@@ -1385,6 +1399,11 @@ router.post(
         });
         return;
       }
+      const normalizedImages = Array.isArray(images)
+        ? images.filter(
+            (img): img is string => typeof img === 'string' && img.length > 0
+          )
+        : undefined;
       const userId = req.user?.userId || 'default';
       const session = await chatService.getSession(sessionId, userId);
       if (!session) {
@@ -1399,7 +1418,6 @@ router.post(
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('Cache-Control', 'no-cache');
       res.setHeader('Connection', 'keep-alive');
-      res.setHeader('Access-Control-Allow-Origin', '*');
 
       // Event identity is a per-request nonce plus a monotonic sequence.
       // Deriving it from payload content silently deduplicated repeated
@@ -1459,6 +1477,9 @@ router.post(
           {
             role: 'user',
             content: message,
+            ...(normalizedImages && normalizedImages.length > 0
+              ? { images: normalizedImages }
+              : {}),
           },
           userId
         );

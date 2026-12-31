@@ -35,7 +35,8 @@ import { useAuthStore } from '@/store/authStore';
 import { useChatStore } from '@/store/chatStore';
 import { usePluginStore } from '@/store/pluginStore';
 import { useWorkStore } from '@/store/workStore';
-import { agentsApi, type CustomAgent } from '@/utils/api';
+import { agentsApi, fusionApi, type CustomAgent } from '@/utils/api';
+import type { UnifiedCatalogSnapshot } from '@/utils/api/fusionApi';
 import {
   startIncognitoChat,
   startNewChat,
@@ -80,6 +81,8 @@ export const HomePage: React.FC = () => {
   const loadWorkTasks = useWorkStore(state => state.loadTasks);
   const loadCapabilities = useWorkStore(state => state.loadCapabilities);
   const [agents, setAgents] = useState<CustomAgent[] | null>(null);
+  const [unifiedCatalog, setUnifiedCatalog] =
+    useState<UnifiedCatalogSnapshot | null>(null);
 
   const showWork = canUseWork();
 
@@ -96,6 +99,13 @@ export const HomePage: React.FC = () => {
       .catch(() => {
         if (active) setAgents([]);
       });
+    fusionApi
+      .getCatalog({ includeUnavailable: true })
+      .then(res => {
+        if (!active) return;
+        if (res.success && res.data) setUnifiedCatalog(res.data);
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -176,21 +186,27 @@ export const HomePage: React.FC = () => {
     [plugins, statusByPluginId]
   );
 
-  const localModelsCount = useMemo(
-    () =>
-      chatModels.filter(
-        m =>
-          !m.isPersona &&
-          !m.isPlugin &&
-          !m.isAgent &&
-          !/(^|[-:])cloud$/i.test(m.name)
-      ).length,
-    [chatModels]
-  );
+  const localModelsCount = useMemo(() => {
+    if (unifiedCatalog) {
+      return unifiedCatalog.deployments.filter(
+        d => d.capabilities.pricing.tier === 'local'
+      ).length;
+    }
+    return chatModels.filter(
+      m =>
+        !m.isPersona &&
+        !m.isPlugin &&
+        !m.isAgent &&
+        !/(^|[-:])cloud$/i.test(m.name)
+    ).length;
+  }, [chatModels, unifiedCatalog]);
 
   const totalChatModels = useMemo(
-    () => chatModels.filter(m => !m.isPersona).length,
-    [chatModels]
+    () =>
+      unifiedCatalog
+        ? unifiedCatalog.totalDeployments
+        : chatModels.filter(m => !m.isPersona).length,
+    [chatModels, unifiedCatalog]
   );
 
   const activeRuntimes = capabilities?.activeRuntimes?.user ?? 0;

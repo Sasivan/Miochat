@@ -161,8 +161,12 @@ export type ProviderErrorCategory =
   | 'auth'
   | 'quota'
   | 'rate_limit'
+  | 'context_overflow'
+  | 'unsupported_modality'
+  | 'unsupported_tool'
   | 'unsupported_feature'
   | 'invalid_request'
+  | 'partial_stream'
   | 'server'
   | 'safety_blocked';
 
@@ -218,10 +222,11 @@ export function sanitizeErrorMessage(
     }
   }
   text = text
-    .replace(/AIza[0-9A-Za-z_-]{16,}/g, '[REDACTED]')
-    .replace(/nvapi-[0-9A-Za-z_-]{12,}/g, '[REDACTED]')
+    .replace(/AIza[0-9A-Za-z_-]{8,}/g, '[REDACTED]')
+    .replace(/nvapi-[0-9A-Za-z_-]{8,}/g, '[REDACTED]')
+    .replace(/ghp_[0-9A-Za-z]{8,}/g, '[REDACTED]')
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
-    .replace(/sk-[0-9A-Za-z_-]{16,}/g, '[REDACTED]');
+    .replace(/\bsk-[0-9A-Za-z_-]{8,}/g, '[REDACTED]');
 
   if (text.length > MAX_ERROR_MESSAGE_CHARS) {
     return `${text.slice(0, MAX_ERROR_MESSAGE_CHARS)}...`;
@@ -401,8 +406,64 @@ export function classifyProviderError(
       const isSafety = /safety|blocked|prohibited|content_filter/i.test(
         safeMessage
       );
+      if (isSafety) {
+        return new GatewayProviderError({
+          category: 'safety_blocked',
+          providerId: ctx.providerId,
+          model: ctx.model,
+          status,
+          retryable: false,
+          modelScoped: false,
+          message: safeMessage,
+        });
+      }
+      const isContextOverflow =
+        /context[_ -]?length|maximum context|too many tokens|prompt is too long|token limit exceeded/i.test(
+          safeMessage
+        );
+      if (isContextOverflow) {
+        return new GatewayProviderError({
+          category: 'context_overflow',
+          providerId: ctx.providerId,
+          model: ctx.model,
+          status,
+          retryable: true,
+          modelScoped: true,
+          message: safeMessage,
+        });
+      }
+      const isUnsupportedModality =
+        /does not support (images?|vision|audio|video|multimodal)|image input not supported|unsupported modality/i.test(
+          safeMessage
+        );
+      if (isUnsupportedModality) {
+        return new GatewayProviderError({
+          category: 'unsupported_modality',
+          providerId: ctx.providerId,
+          model: ctx.model,
+          status,
+          retryable: true,
+          modelScoped: true,
+          message: safeMessage,
+        });
+      }
+      const isUnsupportedTool =
+        /does not support (tools?|function calling)|tools? (are |is )?not supported/i.test(
+          safeMessage
+        );
+      if (isUnsupportedTool) {
+        return new GatewayProviderError({
+          category: 'unsupported_tool',
+          providerId: ctx.providerId,
+          model: ctx.model,
+          status,
+          retryable: true,
+          modelScoped: true,
+          message: safeMessage,
+        });
+      }
       return new GatewayProviderError({
-        category: isSafety ? 'safety_blocked' : 'invalid_request',
+        category: 'invalid_request',
         providerId: ctx.providerId,
         model: ctx.model,
         status,

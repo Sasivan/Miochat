@@ -30,6 +30,8 @@ import {
   X,
 } from 'lucide-react';
 import { Button, EmptyState, PageHeader, PageShell } from '@/components/ui';
+import { ModelRolesPanel } from '@/components/chat/ModelRolesPanel';
+import { UnifiedDeploymentsPanel } from '@/components/chat/UnifiedDeploymentsPanel';
 import { useChatStore } from '@/store/chatStore';
 import { usePluginStore } from '@/store/pluginStore';
 import {
@@ -48,7 +50,8 @@ import { startNewChat } from '@/utils/appNavigation';
 import type { OllamaModel, Plugin } from '@/types';
 import { cn } from '@/utils';
 
-type ModelsTab = 'catalog' | 'connected' | 'providers';
+type ModelsTab =
+  'catalog' | 'deployments' | 'roles' | 'connected' | 'providers';
 
 const MODEL_FILTERS: Array<{
   key: ModelFilterKey;
@@ -426,6 +429,16 @@ export const ModelsPage: React.FC = () => {
                 count: catalogModels.length,
               },
               {
+                id: 'deployments',
+                label: 'Deployments',
+                count: undefined,
+              },
+              {
+                id: 'roles',
+                label: 'Model Roles',
+                count: 12,
+              },
+              {
                 id: 'connected',
                 label: t('modelsPage.tabs.connected', 'Connected Providers'),
                 count: connectedPlugins.length,
@@ -454,9 +467,11 @@ export const ModelsPage: React.FC = () => {
                 )}
               >
                 {tab.label}
-                <span className='ms-1.5 font-mono text-xs tabular-nums text-ink-subtle'>
-                  {tab.count}
-                </span>
+                {tab.count !== undefined && (
+                  <span className='ms-1.5 font-mono text-xs tabular-nums text-ink-subtle'>
+                    {tab.count}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -895,6 +910,18 @@ export const ModelsPage: React.FC = () => {
                 {filteredCatalogPlugins.map(renderPluginStatusRow)}
               </div>
             )}
+          </div>
+        )}
+
+        {activeTab === 'deployments' && (
+          <div role='tabpanel' data-testid='models-deployments-panel'>
+            <UnifiedDeploymentsPanel />
+          </div>
+        )}
+
+        {activeTab === 'roles' && (
+          <div role='tabpanel' data-testid='models-roles-panel'>
+            <ModelRolesPanel />
           </div>
         )}
       </div>

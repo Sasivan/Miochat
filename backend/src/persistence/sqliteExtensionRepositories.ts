@@ -1082,6 +1082,47 @@ export function ensureSQLiteStage5Database(
 
       CREATE INDEX IF NOT EXISTS idx_tool_execution_audits_user_created
         ON tool_execution_audits(user_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS supervisor_role_assignments (
+        user_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        primary_deployment_key TEXT,
+        backup_deployment_keys_json TEXT NOT NULL,
+        preferred_providers_json TEXT NOT NULL,
+        capability_filters_json TEXT NOT NULL,
+        worker_backup_pools_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, role)
+      );
+
+      CREATE TABLE IF NOT EXISTS supervisor_role_fallbacks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        from_deployment_key TEXT NOT NULL,
+        to_deployment_key TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_supervisor_role_fallbacks_user_at
+        ON supervisor_role_fallbacks(user_id, id DESC);
+
+      CREATE TABLE IF NOT EXISTS supervisor_executions (
+        execution_id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        owner_hash TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        finished_at TEXT,
+        record_json TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_supervisor_executions_user_mode_created
+        ON supervisor_executions(user_id, mode, created_at DESC);
     `);
     initializedStage5Databases.add(db);
   }

@@ -112,6 +112,8 @@ const logger = createLogger('components:chat-input');
 // attach menu so the icon row never clips.
 const COMPACT_COMPOSER_WIDTH = 560;
 
+export type ComposerExecutionMode = 'chat' | 'decision' | 'fusion';
+
 interface ChatInputProps {
   onSendMessage: (
     message: string,
@@ -120,12 +122,17 @@ interface ChatInputProps {
     webSearch?: boolean,
     tools?: boolean,
     toolSelection?: { builtinTools?: string[]; serverIds?: string[] },
-    compareTargets?: CompareTarget[]
+    compareTargets?: CompareTarget[],
+    executionMeta?: {
+      mode: ComposerExecutionMode;
+      allowExternalMedia: boolean;
+    }
   ) => void;
   onStopGeneration: () => void;
   onCancelComparison?: (assistantMessageId: string) => void;
   onOpenVoiceMode?: () => void;
   disabled?: boolean;
+  supervisorBusy?: boolean;
 }
 
 export const ChatInput: React.FC<ChatInputProps> = ({
@@ -134,12 +141,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   onCancelComparison,
   onOpenVoiceMode,
   disabled = false,
+  supervisorBusy = false,
 }) => {
   const { t } = useTranslation();
   const [message, setMessage] = useState('');
   const dictationBaseRef = useRef('');
 
   const [images, setImages] = useState<string[]>([]);
+  const [allowExternalMedia, setAllowExternalMedia] = useState(false);
+  const [executionMode, setExecutionMode] =
+    useState<ComposerExecutionMode>('chat');
   const [format, setFormat] = useState<string | Record<string, unknown> | null>(
     null
   );
@@ -703,37 +714,66 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     e.preventDefault();
 
     if (!message.trim()) return;
-    if (isGenerating) {
-      // A second prompt during generation queues instead of being dropped.
-      if (images.length === 0 && !isPrivateSession && currentSessionId) {
+    if (isGenerating || supervisorBusy) {
+      // A second prompt during normal generation queues instead of being dropped.
+      if (
+        !supervisorBusy &&
+        executionMode === 'chat' &&
+        images.length === 0 &&
+        !isPrivateSession &&
+        currentSessionId
+      ) {
         void enqueueWhileGenerating(message.trim());
       }
       return;
     }
-    if (!sessionModelAvailable) {
+    if (!sessionModelAvailable && executionMode === 'chat') {
       toast.error(t('chat.model.selectBeforeSending'));
+      return;
+    }
+    const requiresExternalConsent =
+      images.length > 0 &&
+      (executionMode !== 'chat' ||
+        Boolean(
+          activeModelEntry?.isPlugin ||
+          (currentSession?.providerType === 'plugin' &&
+            currentSession?.providerId !== 'ollama')
+        ));
+    if (requiresExternalConsent && !allowExternalMedia) {
+      toast.error(
+        'Please confirm external media consent before sending attached images to an external provider.'
+      );
       return;
     }
 
     const toolsRequest =
-      isPrivateSession || isDecisionModel
+      isPrivateSession || isDecisionModel || executionMode !== 'chat'
         ? {}
         : composerToolsRequest(composerTools);
     const compareTargets =
-      isPrivateSession || isDecisionModel
+      isPrivateSession || isDecisionModel || executionMode !== 'chat'
         ? []
         : compareTargetsFromKeys(models, compareKeys);
     onSendMessage(
       message.trim(),
       images.length > 0 ? images : undefined,
-      isDecisionModel ? undefined : format || undefined,
-      webSearchOffered && webSearchActive ? true : undefined,
+      isDecisionModel || executionMode !== 'chat'
+        ? undefined
+        : format || undefined,
+      executionMode === 'chat' && webSearchOffered && webSearchActive
+        ? true
+        : undefined,
       toolsRequest.tools,
       toolsRequest.toolSelection,
-      compareTargets.length > 0 ? compareTargets : undefined
+      compareTargets.length > 0 ? compareTargets : undefined,
+      {
+        mode: executionMode,
+        allowExternalMedia,
+      }
     );
     setMessage('');
     setImages([]);
+    setAllowExternalMedia(false);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -920,11 +960,42 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           <div className='mb-2 animate-slide-up rounded-2xl border border-black/[0.07] bg-surface/90 p-4 shadow-[0_12px_40px_rgba(15,23,42,0.08)] backdrop-blur-xl dark:border-white/8 dark:bg-dark-200/90'>
             <MediaUpload
               images={images}
-              onImagesChange={setImages}
+              onImagesChange={next => {
+                setImages(next);
+                if (next.length === 0) setAllowExternalMedia(false);
+              }}
               maxImages={5}
               sessionId={currentSession?.id}
               disabled={disabled}
             />
+            {images.length > 0 &&
+              (executionMode !== 'chat' ||
+                Boolean(
+                  activeModelEntry?.isPlugin ||
+                  (currentSession?.providerType === 'plugin' &&
+                    currentSession?.providerId !== 'ollama')
+                )) && (
+                <label
+                  data-testid='external-media-consent'
+                  className='mt-2.5 flex cursor-pointer items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-50/60 px-2.5 py-2 text-[11px] text-amber-900 dark:bg-amber-950/30 dark:text-amber-200'
+                >
+                  <input
+                    type='checkbox'
+                    checked={allowExternalMedia}
+                    onChange={e => setAllowExternalMedia(e.target.checked)}
+                    className='mt-0.5 rounded border-amber-500/50 text-primary-600 focus:ring-primary-500'
+                  />
+                  <span>
+                    I consent to transmitting the attached image(s) to{' '}
+                    <strong>
+                      {currentSession?.providerId ||
+                        activeModelEntry?.name ||
+                        'the selected external provider'}
+                    </strong>
+                    . Images will not be sent externally unless checked.
+                  </span>
+                </label>
+              )}
             {!isDecisionModel && (
               <StructuredOutput format={format} onFormatChange={setFormat} />
             )}
@@ -1337,6 +1408,25 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         void useChatStore.getState().loadSessions();
                       }}
                     />
+                  )}
+
+                  {/* Compact execution mode selector: Chat / Decision / Fusion */}
+                  {!isPrivateSession && !isDecisionModel && (
+                    <select
+                      aria-label='Execution mode'
+                      data-testid='composer-execution-mode'
+                      value={executionMode}
+                      onChange={e =>
+                        setExecutionMode(
+                          e.target.value as ComposerExecutionMode
+                        )
+                      }
+                      className='h-8 rounded-full border border-black/[0.07] bg-surface/80 px-2.5 text-[11px] font-medium text-ink focus-visible:outline-2 focus-visible:outline-primary-500 dark:border-white/10 dark:bg-dark-200/80'
+                    >
+                      <option value='chat'>Chat</option>
+                      <option value='decision'>Decision</option>
+                      <option value='fusion'>Fusion</option>
+                    </select>
                   )}
 
                   {/* Opt-in Multi-Model Fusion modal trigger */}

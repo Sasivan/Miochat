@@ -340,7 +340,7 @@ export const pluginApi = {
     if (isDemoMode()) {
       return createDemoResponse<PluginStatus[]>([]);
     }
-    return api.get('/plugins/status').then(res => res.data);
+    return api.get('/plugins/status/all').then(res => res.data);
   },
 
   exportPlugin: (id: string): Promise<Blob> => {

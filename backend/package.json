@@ -42,7 +42,7 @@
     "redis": "^6.2.1",
     "sanitize-filename": "^1.6.3",
     "undici": "^8.10.0",
-    "ws": "^8.14.2"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.4",

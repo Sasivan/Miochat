@@ -867,6 +867,20 @@ export class FusionOrchestrationService {
     this.store = options.store ?? new LocalFusionStore();
   }
 
+  getIntelligence(): ModelCapabilityIntelligenceService {
+    return this.intelligence;
+  }
+
+  getRouter(): ExplainableRouter {
+    return this.router;
+  }
+
+  async syncCatalogForUser(userId: string): Promise<void> {
+    if (this.syncCatalog) {
+      await this.syncCatalog(userId, this.intelligence);
+    }
+  }
+
   async getIntelligenceSnapshot(
     userId: string,
     filter?: {

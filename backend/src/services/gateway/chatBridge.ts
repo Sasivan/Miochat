@@ -79,6 +79,12 @@ export interface GatewayTurnInput {
   extraProviderMetadata?: Record<string, unknown>;
 }
 
+function hasMessageImages(messages: readonly ChatMessage[]): boolean {
+  return messages.some(
+    msg => Array.isArray(msg.images) && msg.images.length > 0
+  );
+}
+
 function toNormalizedMessages(
   messages: readonly ChatMessage[],
   allowExternalMedia: boolean
@@ -300,6 +306,17 @@ export class GatewayChatBridge {
       }
 
       const allowMedia = input.allowExternalMedia === true;
+      if (hasMessageImages(input.messages) && !allowMedia) {
+        yield {
+          type: 'warning',
+          compatible: false,
+          incompatibleCapabilities: ['vision'],
+          warnings: [
+            'Image attachments were not sent to this external provider because external media forwarding is disabled. Enable media forwarding or switch to a local vision-capable model.',
+          ],
+          done: false,
+        };
+      }
       let fullContent = '';
       let fullReasoning = '';
       let usage: NormalizedUsage | undefined;

@@ -736,6 +736,26 @@ test('a request that keeps being refused after a renewal is not retried for ever
   assert.equal(transport.isSignedIn(), true);
 });
 
+async function flushBroadcastTick(): Promise<void> {
+  await new Promise<void>(resolve => setImmediate(resolve));
+  await new Promise<void>(resolve => setTimeout(resolve, 10));
+}
+
+async function waitForCondition(
+  predicate: () => boolean,
+  timeoutMs = 1000
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Timed out waiting for BroadcastChannel condition after ${timeoutMs}ms`
+      );
+    }
+    await new Promise<void>(resolve => setTimeout(resolve, 5));
+  }
+}
+
 test('signing out in one tab signs the others out without an echo', async () => {
   const first = harness(() => json({}));
   const second = harness(() => json({}));
@@ -745,17 +765,19 @@ test('signing out in one tab signs the others out without an echo', async () => 
   const heardByFirst: SessionMessage[] = [];
   second.transport.subscribe(message => heardBySecond.push(message));
   first.transport.subscribe(message => heardByFirst.push(message));
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await flushBroadcastTick();
   heardBySecond.length = 0;
   heardByFirst.length = 0;
 
   first.transport.clear(true);
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await waitForCondition(
+    () => heardBySecond.length >= 1 && !second.transport.isSignedIn()
+  );
   assert.deepEqual(heardBySecond, [{ type: 'signed-out', deliberate: true }]);
   assert.equal(second.transport.isSignedIn(), false);
   // The page reacts by clearing itself; that must not be announced again.
   second.transport.clear();
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await flushBroadcastTick();
   assert.deepEqual(heardByFirst, []);
 });
 
@@ -771,13 +793,13 @@ test('a tab that only heard about a sign-out does not delete the key of the next
   second.transport.subscribe(() => undefined);
   const first = harness(() => json({}));
   first.transport.acceptSignIn({ session: description() });
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await flushBroadcastTick();
   first.transport.clear(true);
   // The next sign-in stores its key before the other tab has reacted.
   firstKeys.pair = sharedPair;
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await waitForCondition(() => !second.transport.isSignedIn());
   second.transport.clear();
-  await new Promise(resolve => setTimeout(resolve, 5));
+  await flushBroadcastTick();
   assert.equal(firstKeys.pair, sharedPair);
 });
 

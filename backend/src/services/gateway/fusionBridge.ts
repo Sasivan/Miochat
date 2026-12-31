@@ -30,6 +30,10 @@ import type {
 } from './contract.js';
 import type { FusionOrchestrationService } from './fusion.js';
 import type { ModelCapabilityIntelligenceService } from './modelIntelligence.js';
+import {
+  defaultSupervisorService,
+  type SupervisorOrchestrationService,
+} from './supervisor.js';
 
 function isChatCapablePlugin(plugin: Plugin): boolean {
   return (
@@ -345,6 +349,20 @@ export function attachDefaultFusionBridge(
         const modalities = Array.isArray(plugin.modalities)
           ? plugin.modalities.filter((m): m is string => typeof m === 'string')
           : [];
+        const hasCred =
+          !pluginRequiresApiKey(plugin) ||
+          Boolean(await pluginService.getApiKey(plugin, userId));
+        const credLabel = pluginRequiresApiKey(plugin)
+          ? hasCred
+            ? `account:${plugin.id}`
+            : `missing:${plugin.id}`
+          : 'local:none';
+        const availability =
+          plugin.availability_status === 'deprecated'
+            ? ('unavailable' as const)
+            : pluginRequiresApiKey(plugin) && !hasCred
+              ? ('unavailable' as const)
+              : ('available' as const);
         for (const modelId of getPluginModelList(plugin)) {
           const declared = declaredCapabilitiesForModel(plugin, modelId);
           if (
@@ -362,7 +380,7 @@ export function attachDefaultFusionBridge(
             modelId,
             displayName: modelId,
             contextWindow: plugin.model_context?.[modelId],
-            availability: 'available',
+            availability,
             declaredCapabilities: declared,
             providerReported: {
               contextWindow: plugin.model_context?.[modelId],
@@ -375,7 +393,26 @@ export function attachDefaultFusionBridge(
                 ? { availabilityStatus: plugin.availability_status }
                 : {}),
               ...(plugin.deprecated ? { deprecated: plugin.deprecated } : {}),
+              ...(plugin.endpoint ? { endpoint: plugin.endpoint } : {}),
             },
+          });
+          defaultSupervisorService.deploymentRegistry.registerDeploymentMeta({
+            providerId: plugin.id,
+            providerName: plugin.name || plugin.id,
+            modelId,
+            endpoint:
+              typeof plugin.endpoint === 'string' ? plugin.endpoint : null,
+            credentialRefLabel: credLabel,
+            availability,
+            availabilityReason:
+              availability === 'unavailable'
+                ? pluginRequiresApiKey(plugin) && !hasCred
+                  ? 'API key not configured'
+                  : plugin.availability_status || 'Provider unavailable'
+                : null,
+            deprecated: Boolean(plugin.deprecated),
+            imageOutput: modalities.includes('image_out') ? true : null,
+            embeddings: /embed/i.test(modelId) ? true : null,
           });
         }
       }
@@ -400,6 +437,15 @@ export function attachDefaultFusionBridge(
             source: 'ollama_local_hardware',
             verifiedAt: null,
           },
+        });
+        defaultSupervisorService.deploymentRegistry.registerDeploymentMeta({
+          providerId: 'ollama',
+          providerName: 'Ollama (Local)',
+          modelId,
+          endpoint: 'http://127.0.0.1:11434',
+          credentialRefLabel: 'local:ollama',
+          apiCompatibility: 'ollama-native',
+          availability: 'available',
         });
       }
     },
@@ -441,4 +487,222 @@ export function attachDefaultFusionBridge(
       return Boolean(key);
     },
   });
+}
+
+/**
+ * Sync both active and inactive plugins plus local Ollama models into a
+ * SupervisorOrchestrationService instance so the unified catalog accurately
+ * distinguishes available, unavailable, and unknown deployments.
+ */
+export async function syncUnifiedCatalogForUser(
+  userId: string,
+  supervisor: SupervisorOrchestrationService = defaultSupervisorService
+): Promise<void> {
+  const [plugins, ollamaModels] = await Promise.all([
+    pluginService.getAllPlugins(userId),
+    listFastOllamaModels(),
+  ]);
+
+  for (const plugin of plugins) {
+    if (!isChatCapablePlugin(plugin)) continue;
+    const pricing = mapPricingClassification(plugin);
+    const modalities = Array.isArray(plugin.modalities)
+      ? plugin.modalities.filter((m): m is string => typeof m === 'string')
+      : [];
+    const hasCred =
+      !pluginRequiresApiKey(plugin) ||
+      Boolean(await pluginService.getApiKey(plugin, userId));
+    const credLabel = pluginRequiresApiKey(plugin)
+      ? hasCred
+        ? `account:${plugin.id}`
+        : `missing:${plugin.id}`
+      : 'local:none';
+    const availability =
+      !plugin.active ||
+      plugin.availability_status === 'deprecated' ||
+      (pluginRequiresApiKey(plugin) && !hasCred)
+        ? ('unavailable' as const)
+        : ('available' as const);
+    const reason =
+      availability === 'unavailable'
+        ? !plugin.active
+          ? 'Provider disabled'
+          : pluginRequiresApiKey(plugin) && !hasCred
+            ? 'API key not configured'
+            : plugin.availability_status || 'Provider unavailable'
+        : null;
+
+    for (const modelId of getPluginModelList(plugin)) {
+      const declared = declaredCapabilitiesForModel(plugin, modelId);
+      if (
+        modalities.includes('audio') &&
+        !declared.audio_in &&
+        !declared.audio_out
+      ) {
+        declared.audio_in = {
+          supported: true,
+          evidence: 'provider_declared',
+        };
+      }
+      supervisor.intelligence.upsertDeclaredModel({
+        providerId: plugin.id,
+        modelId,
+        displayName: modelId,
+        contextWindow: plugin.model_context?.[modelId],
+        availability,
+        declaredCapabilities: declared,
+        providerReported: {
+          contextWindow: plugin.model_context?.[modelId],
+          modalities,
+          source: plugin.id,
+        },
+        pricing,
+        metadata: {
+          ...(plugin.availability_status
+            ? { availabilityStatus: plugin.availability_status }
+            : {}),
+          ...(plugin.deprecated ? { deprecated: plugin.deprecated } : {}),
+          ...(plugin.endpoint ? { endpoint: plugin.endpoint } : {}),
+        },
+      });
+      supervisor.deploymentRegistry.registerDeploymentMeta({
+        providerId: plugin.id,
+        providerName: plugin.name || plugin.id,
+        modelId,
+        endpoint: typeof plugin.endpoint === 'string' ? plugin.endpoint : null,
+        credentialRefLabel: credLabel,
+        availability,
+        availabilityReason: reason,
+        deprecated: Boolean(plugin.deprecated),
+        imageOutput: modalities.includes('image_out') ? true : null,
+        embeddings: /embed/i.test(modelId) ? true : null,
+      });
+    }
+  }
+
+  for (const modelId of ollamaModels) {
+    supervisor.intelligence.upsertDeclaredModel({
+      providerId: 'ollama',
+      modelId,
+      displayName: modelId,
+      availability: 'available',
+      declaredCapabilities: {
+        text: { supported: true, evidence: 'provider_declared' },
+        streaming: { supported: true, evidence: 'provider_declared' },
+      },
+      providerReported: {
+        modalities: ['text'],
+        source: 'ollama_local',
+      },
+      pricing: {
+        tier: 'local',
+        isOpenWeight: true,
+        source: 'ollama_local_hardware',
+        verifiedAt: null,
+      },
+    });
+    supervisor.deploymentRegistry.registerDeploymentMeta({
+      providerId: 'ollama',
+      providerName: 'Ollama (Local)',
+      modelId,
+      endpoint: 'http://127.0.0.1:11434',
+      credentialRefLabel: 'local:ollama',
+      apiCompatibility: 'ollama-native',
+      availability: 'available',
+    });
+  }
+}
+
+/**
+ * Create an authenticated per-user provider invoker for production supervisor
+ * routes (`ORCA-P3-004`). Invokes ONLY the exact deployment selected by the
+ * failover engine, fails closed if credentials/authorization are missing, and
+ * enforces `allowExternalMedia === true` before forwarding images to non-local
+ * providers (`ORCA-P3-005`).
+ */
+export function createAuthorizedSupervisorInvoker(
+  userId: string
+): import('./supervisor.js').OrchestratorInvoker {
+  return async input => {
+    const providerId = input.deployment.providerId;
+    const modelId = input.deployment.providerModelId;
+    const hasImages = Array.isArray(input.images) && input.images.length > 0;
+    const isLocalProvider =
+      providerId === 'ollama' ||
+      input.deployment.capabilities.pricing.tier === 'local';
+
+    if (hasImages && !isLocalProvider && input.allowExternalMedia !== true) {
+      const err = new Error(
+        `External media consent required before sending image attachment(s) to provider "${providerId}".`
+      );
+      (err as Error & { statusCode?: number; code?: string }).statusCode = 403;
+      (err as Error & { statusCode?: number; code?: string }).code =
+        'unsupported_modality';
+      throw err;
+    }
+
+    if (hasImages && input.deployment.capabilities.vision?.supported !== true) {
+      const err = new Error(
+        `Deployment "${input.deployment.deploymentKey}" does not support image input.`
+      );
+      (err as Error & { statusCode?: number; code?: string }).statusCode = 422;
+      (err as Error & { statusCode?: number; code?: string }).code =
+        'unsupported_modality';
+      throw err;
+    }
+
+    const request: NormalizedChatRequest = {
+      providerId,
+      model: modelId,
+      messages: [
+        { role: 'system', content: input.systemInstruction },
+        {
+          role: 'user',
+          content: input.prompt,
+          ...(hasImages ? { images: input.images } : {}),
+        },
+      ],
+      signal: input.signal,
+    };
+
+    if (providerId === 'ollama') {
+      const adapter = createOllamaFusionAdapter(userId);
+      const res = await adapter.chat(request, () => undefined);
+      return {
+        content: res.content,
+        evidence: [`provider=ollama`, `model=${modelId}`],
+      };
+    }
+
+    const plugin = await pluginService.getPlugin(providerId, userId);
+    if (!plugin || !plugin.active) {
+      const err = new Error(
+        `Provider "${providerId}" is disabled or not available for this account.`
+      );
+      (err as Error & { statusCode?: number; code?: string }).statusCode = 503;
+      (err as Error & { statusCode?: number; code?: string }).code =
+        'unavailable';
+      throw err;
+    }
+
+    if (pluginRequiresApiKey(plugin)) {
+      const key = await pluginService.getApiKey(plugin, userId);
+      if (!key) {
+        const err = new Error(
+          `No API credential configured for provider "${providerId}".`
+        );
+        (err as Error & { statusCode?: number; code?: string }).statusCode =
+          401;
+        (err as Error & { statusCode?: number; code?: string }).code = 'auth';
+        throw err;
+      }
+    }
+
+    const adapter = createPluginBridgeAdapter(plugin, userId);
+    const res = await adapter.chat(request, () => undefined);
+    return {
+      content: res.content,
+      evidence: [`provider=${providerId}`, `model=${modelId}`],
+    };
+  };
 }

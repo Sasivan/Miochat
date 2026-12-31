@@ -139,6 +139,7 @@ export function isChatCapableModelId(modelId: string): boolean {
 export function getPluginChatModels(plugin: {
   id?: string;
   model_map?: string[];
+  manual_models?: string[];
   capabilities?: Plugin['capabilities'];
 }): string[] {
   const capabilityModels = new Set<string>();
@@ -158,13 +159,24 @@ export function getPluginChatModels(plugin: {
     }
   }
 
-  return (plugin.model_map || []).filter(
-    modelId =>
-      typeof modelId === 'string' &&
-      modelId.trim().length > 0 &&
-      !capabilityModels.has(modelId.trim()) &&
-      isChatCapableModelId(modelId)
-  );
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  const candidates = [
+    ...(plugin.capabilities?.completion?.model_map || []),
+    ...(plugin.model_map || []),
+    ...(plugin.manual_models || []),
+  ];
+  for (const raw of candidates) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    if (capabilityModels.has(trimmed) || !isChatCapableModelId(trimmed)) {
+      continue;
+    }
+    seen.add(trimmed);
+    merged.push(trimmed);
+  }
+  return merged;
 }
 
 export type ProviderFilterKey =

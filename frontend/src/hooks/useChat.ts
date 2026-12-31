@@ -115,6 +115,11 @@ export const useChat = (sessionId: string) => {
     null
   );
   const [isStreaming, setIsStreaming] = useState(false);
+  const [generationProgress, setGenerationProgress] = useState<{
+    phase?: string;
+    summary?: string;
+    error?: string | null;
+  } | null>(null);
   const [toolActivities, setToolActivities] = useState<ToolActivity[]>([]);
   const [activeToolCalls, setActiveToolCalls] = useState<ChatToolCall[]>([]);
   const [pendingToolApproval, setPendingToolApproval] =
@@ -500,6 +505,26 @@ export const useChat = (sessionId: string) => {
       });
     });
 
+    websocketService.onMessage('generation_progress', (data: unknown) => {
+      const progress = data as {
+        messageId?: string;
+        phase?: string;
+        summary?: string;
+      };
+      if (
+        progress.messageId &&
+        streamingMessageIdRef.current &&
+        progress.messageId !== streamingMessageIdRef.current
+      ) {
+        return;
+      }
+      setGenerationProgress({
+        phase: progress.phase,
+        summary: progress.summary,
+        error: null,
+      });
+    });
+
     // Normalized chat tool events (chat.tool-call.v1 / chat.tool-result.v1 /
     // chat.approval.v1) arrive identically over the WebSocket and the durable
     // event stream.
@@ -683,6 +708,7 @@ export const useChat = (sessionId: string) => {
       streamingMessageIdRef.current = null;
       streamingContentRef.current = '';
       streamingThinkingRef.current = '';
+      setGenerationProgress(null);
 
       // A finished turn hands over to the prompt queue, if any.
       window.setTimeout(() => {
@@ -730,13 +756,29 @@ export const useChat = (sessionId: string) => {
         code?: string;
         sessionId?: string;
       };
+      const failedMessageId = streamingMessageIdRef.current;
       setIsStreaming(false);
       resetVisibleStreamingMessage();
+      setStreamingMessageId(null);
       setIsGenerating(false);
       setActiveToolCalls([]);
       setPendingToolApproval(null);
       streamingMessageIdRef.current = null;
+      streamingContentRef.current = '';
       streamingThinkingRef.current = '';
+      setGenerationProgress({
+        phase: 'failed',
+        summary: errorData.error || t('chat.toasts.generationFailed'),
+        error: errorData.error || t('chat.toasts.generationFailed'),
+      });
+
+      if (failedMessageId && sessionId) {
+        updateMessage(
+          sessionId,
+          failedMessageId,
+          `Error: ${errorData.error || t('chat.toasts.generationFailed')}`
+        );
+      }
 
       // Handle session not found error by redirecting to home
       if (errorData.code === 'SESSION_NOT_FOUND') {
@@ -757,6 +799,7 @@ export const useChat = (sessionId: string) => {
     const resetStreamingState = () => {
       setIsStreaming(false);
       resetVisibleStreamingMessage();
+      setGenerationProgress(null);
       streamingMessageIdRef.current = null;
       streamingThinkingRef.current = '';
     };
@@ -795,7 +838,8 @@ export const useChat = (sessionId: string) => {
         model: string;
         providerType?: string | null;
         providerId?: string | null;
-      }>
+      }>,
+      allowExternalMedia?: boolean
     ) => {
       // Allow sending if there's content OR if there are images
       if (!sessionId || (!content.trim() && (!images || images.length === 0)))
@@ -907,6 +951,9 @@ export const useChat = (sessionId: string) => {
             webSearch: webSearch === true,
             tools: tools === true,
             ...(tools === true && toolSelection ? { toolSelection } : {}),
+            ...(allowExternalMedia === true
+              ? { allowExternalMedia: true }
+              : {}),
             signal: abort.signal,
           });
           const disposition = await acceptDurableGenerationJob(
@@ -1001,6 +1048,11 @@ export const useChat = (sessionId: string) => {
             onEvent: payload => {
               if (payload.type === 'chunk') {
                 websocketService.dispatchMessage('assistant_chunk', payload);
+              } else if (payload.type === 'progress') {
+                websocketService.dispatchMessage(
+                  'generation_progress',
+                  payload
+                );
               } else if (payload.type === 'done') {
                 websocketService.dispatchMessage('assistant_complete', payload);
               } else if (
@@ -1059,6 +1111,9 @@ export const useChat = (sessionId: string) => {
             assistantMessageId, // Send the message ID to backend
             isPrivate: isPrivateSession, // Private sessions don't persist to DB
             ...(webSearch === true ? { webSearch: true } : {}),
+            ...(allowExternalMedia === true
+              ? { allowExternalMedia: true }
+              : {}),
             ...(isPrivateSession
               ? {
                   model: session?.model,
@@ -1633,6 +1688,7 @@ export const useChat = (sessionId: string) => {
     streamingMessage,
     streamingThinking,
     streamingMessageId,
+    generationProgress,
     toolActivities,
     activeToolCalls,
     pendingToolApproval,

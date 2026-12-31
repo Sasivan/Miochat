@@ -646,12 +646,9 @@ export class DecisionRoutingService {
       };
     }
 
-    const substituted =
-      request.mode === 'automatic' &&
-      Boolean(
-        request.selectedModelKey &&
-        request.selectedModelKey.trim() !== winner.key
-      );
+    const substituted = Boolean(
+      request.selectedModelKey && request.selectedModelKey.trim() !== winner.key
+    );
 
     return {
       mode: request.mode,

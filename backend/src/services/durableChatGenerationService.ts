@@ -159,6 +159,37 @@ const append = async (
   });
 };
 
+const emitProgress = async (
+  input: DurableChatGenerationInput,
+  phase:
+    | 'queued'
+    | 'inspecting_attachments'
+    | 'selecting_model'
+    | 'executing'
+    | 'streaming',
+  summary: string,
+  occurrenceId: string,
+  extra?: Record<string, unknown>
+): Promise<void> => {
+  try {
+    await append(
+      input,
+      'chat.progress.v1',
+      {
+        type: 'progress',
+        messageId: input.assistantMessageId,
+        phase,
+        summary,
+        at: new Date().toISOString(),
+        ...(extra ?? {}),
+      },
+      `progress:${occurrenceId}`
+    );
+  } catch {
+    // Progress frames are non-fatal telemetry for the live turn UX.
+  }
+};
+
 const completionAlreadyPublished = async (
   input: DurableChatGenerationInput
 ): Promise<boolean> => {
@@ -648,6 +679,15 @@ class DurableChatGenerationService {
       }
     }
 
+    await emitProgress(
+      input,
+      input.hasImages ? 'inspecting_attachments' : 'queued',
+      input.hasImages
+        ? 'Checking image attachments and document context'
+        : 'Preparing request context',
+      `a${context.attemptCount}:start`
+    );
+
     let assistant;
     {
       let documentContext = EMPTY_CHAT_DOCUMENT_CONTEXT(input.message);
@@ -737,7 +777,27 @@ class DurableChatGenerationService {
         enhancedContent,
         signal: context.signal,
       });
+      await emitProgress(
+        input,
+        'selecting_model',
+        `Selected ${prepared.target.actualModelName}${prepared.target.providerId ? ` (${prepared.target.providerId})` : ''}`,
+        `a${context.attemptCount}:model`,
+        {
+          model: prepared.target.actualModelName,
+          providerId: prepared.target.providerId ?? 'ollama',
+        }
+      );
       await context.assertSideEffectAllowed();
+      await emitProgress(
+        input,
+        'executing',
+        `Generating reply with ${prepared.target.actualModelName}`,
+        `a${context.attemptCount}:exec`,
+        {
+          model: prepared.target.actualModelName,
+          providerId: prepared.target.providerId ?? 'ollama',
+        }
+      );
       // Provider calls are at-least-once across a worker crash. Application
       // effects below are keyed by assistantMessageId and remain idempotent.
       const generated = await streamGeneratedAssistant(

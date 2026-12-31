@@ -1362,6 +1362,11 @@ function runMigrations(): void {
  */
 export function closeDatabase(): void {
   if (db) {
+    try {
+      db.pragma('wal_checkpoint(TRUNCATE)');
+    } catch (error) {
+      logger.warn('SQLite WAL checkpoint before close skipped:', error);
+    }
     db.close();
     db = null;
     logger.debug('Database connection closed');
