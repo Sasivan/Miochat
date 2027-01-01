@@ -39,12 +39,15 @@ import {
   FolderInput,
   Globe,
   History,
+  Layers,
   Loader2,
   Play,
+  Plus,
   RefreshCw,
   Route,
   Server,
   SkipForward,
+  Smartphone,
   Sparkles,
   Square,
   Terminal,
@@ -80,9 +83,15 @@ import type { PublicHealthReport } from '@/utils/api/modelApi';
 import { useChatStore } from '@/store/chatStore';
 import { cn } from '@/utils';
 import {
+  ARCHITECTURE_MAPPING,
+  OPEN_SOURCE_REFERENCES,
   buildInsightActivity,
+  filterInsightHistory,
+  isActivePhase,
   safePreviewUrl,
+  type ArchitectureStatus,
   type DiagnosticState,
+  type HistoryFilterScope,
   type InsightAttachedDoc,
   type InsightSectionId,
   type InsightTab,
@@ -122,6 +131,7 @@ export interface InsightWorkspacePanelProps {
   workspaceToggling?: boolean;
   refreshNonce?: number;
   requestedFilePath?: { path: string; nonce: number } | null;
+  startedAtMs?: number | null;
   onToggleWorkspaceEnabled: (enabled: boolean) => Promise<void> | void;
   onSnapshotChange: (snapshot: ChatWorkspaceSnapshot) => void;
 }
@@ -138,8 +148,22 @@ const SECTION_ICONS: Record<
   tools: Wrench,
   history: History,
   diagnostics: Server,
+  architecture: Layers,
   resources: BookOpen,
 };
+
+function architectureBadgeClass(status: ArchitectureStatus): string {
+  switch (status) {
+    case 'integrated':
+      return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300';
+    case 'native':
+      return 'border-primary-500/30 bg-primary-500/10 text-primary-700 dark:text-primary-300';
+    case 'reference_only':
+      return 'border-line bg-surface-subtle text-ink-muted';
+    case 'unavailable':
+      return 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300';
+  }
+}
 
 function StatusGlyph({ status }: { status: StepStatus | DiagnosticState }) {
   switch (status) {
@@ -211,6 +235,7 @@ export const InsightWorkspacePanel: React.FC<InsightWorkspacePanelProps> = ({
   workspaceToggling = false,
   refreshNonce = 0,
   requestedFilePath = null,
+  startedAtMs = null,
   onToggleWorkspaceEnabled,
   onSnapshotChange,
 }) => {
@@ -229,6 +254,14 @@ export const InsightWorkspacePanel: React.FC<InsightWorkspacePanelProps> = ({
     Record<string, boolean>
   >({});
   const [toolMenuOpen, setToolMenuOpen] = useState(false);
+  const [historyFilter, setHistoryFilter] = useState<HistoryFilterScope>('all');
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [backendToolchainPlatform, setBackendToolchainPlatform] = useState<
+    string | null
+  >(null);
+  const [backendBashInstalled, setBackendBashInstalled] = useState<
+    boolean | null
+  >(null);
 
   // Live backend diagnostic snapshots (never mocked)
   const [readyReport, setReadyReport] = useState<PublicHealthReport | null>(
@@ -406,6 +439,46 @@ export const InsightWorkspacePanel: React.FC<InsightWorkspacePanelProps> = ({
     };
   }, [open, capabilities]);
 
+  // Fetch backend host platform/shell probe once when panel opens (never rely on browser UA sniffing).
+  useEffect(() => {
+    if (!open || workspaceSnapshot?.toolchains?.platform) return;
+    if (backendToolchainPlatform !== null) return;
+    let cancelled = false;
+    fusionApi
+      .getWorkspaceToolchains()
+      .then(res => {
+        if (!cancelled && res.success && res.data) {
+          const tc = res.data;
+          setBackendToolchainPlatform(
+            typeof tc.platform === 'string' ? tc.platform : null
+          );
+          setBackendBashInstalled(
+            typeof tc.tools?.bash?.installed === 'boolean'
+              ? tc.tools.bash.installed
+              : null
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, workspaceSnapshot?.toolchains?.platform, backendToolchainPlatform]);
+
+  const panelActiveNow =
+    Boolean(isStreaming) ||
+    (!error && isActivePhase(execution?.status ?? phase));
+
+  useEffect(() => {
+    if (!open || !panelActiveNow) return;
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 500);
+    return () => {
+      window.clearInterval(id);
+    };
+  }, [open, panelActiveNow]);
+
   // Sync displayed files with latest snapshot
   const displayedFiles = useMemo(() => {
     if (!currentSubdir || currentSubdir === '.') {
@@ -479,6 +552,8 @@ export const InsightWorkspacePanel: React.FC<InsightWorkspacePanelProps> = ({
         runtimeChecked: workspaceSnapshot !== null,
         runtimeAvailable: workspaceSnapshot?.runtimeAvailable ?? null,
         terminalEnabled: capabilities?.terminal?.available ?? null,
+        startedAtMs,
+        nowMs,
       }),
     [
       session,
@@ -501,6 +576,8 @@ export const InsightWorkspacePanel: React.FC<InsightWorkspacePanelProps> = ({
       providerDiscoveryError,
       readyReport,
       capabilities,
+      startedAtMs,
+      nowMs,
     ]
   );
 
@@ -888,12 +965,18 @@ export const InsightWorkspacePanel: React.FC<InsightWorkspacePanelProps> = ({
     { id: 'browser', label: t('chat.insight.tabs.browser'), icon: Globe },
     { id: 'history', label: t('chat.insight.tabs.history'), icon: History },
   ];
-  const isWindowsHost =
-    (typeof navigator !== 'undefined' &&
-      /win/i.test(navigator.userAgent || '')) ||
-    (
-      workspaceSnapshot?.toolchains as { platform?: string } | undefined
-    )?.platform === 'win32';
+  const hostToolchains = workspaceSnapshot?.toolchains as
+    | { platform?: string; tools?: { bash?: { installed?: boolean } } }
+    | undefined;
+  const hostPlatform = hostToolchains?.platform ?? backendToolchainPlatform;
+  const hostBashInstalled =
+    typeof hostToolchains?.tools?.bash?.installed === 'boolean'
+      ? hostToolchains.tools.bash.installed
+      : backendBashInstalled;
+  const filteredHistory = useMemo(
+    () => filterInsightHistory(activity.history, historyFilter),
+    [activity.history, historyFilter]
+  );
 
   const panelBody = (
     <div className='flex h-full min-h-0 flex-col bg-surface text-ink dark:bg-dark-50'>
@@ -935,36 +1018,94 @@ export const InsightWorkspacePanel: React.FC<InsightWorkspacePanelProps> = ({
           <button
             type='button'
             onClick={() => setToolMenuOpen(openState => !openState)}
-            data-testid='insight-tool-menu-trigger'
+            data-testid='insight-plus-menu-trigger'
             aria-label={t('chat.insight.toolMenu.title')}
+            title={t('chat.insight.toolMenu.title')}
             aria-expanded={toolMenuOpen}
             aria-haspopup='menu'
             className='flex h-7 w-7 items-center justify-center rounded-md text-ink-subtle transition-colors hover:bg-interactive-hover hover:text-ink'
           >
-            <Wrench className='h-3.5 w-3.5' />
+            <Plus className='h-4 w-4' />
           </button>
           {toolMenuOpen && (
             <div
               role='menu'
-              data-testid='insight-tool-menu'
-              className='absolute end-0 top-9 z-50 w-52 rounded-lg border border-line bg-surface p-1 shadow-lg dark:bg-dark-100'
+              data-testid='insight-plus-menu'
+              className='absolute end-0 top-9 z-50 w-60 rounded-xl border border-line bg-surface p-1.5 shadow-xl dark:border-white/10 dark:bg-dark-100'
             >
-              <button
-                type='button'
-                role='menuitem'
-                onClick={() => {
-                  setToolMenuOpen(false);
-                  onTabChange('terminal');
-                }}
-                className='flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-start text-[11px] text-ink hover:bg-interactive-hover'
-              >
-                <Terminal className='h-3.5 w-3.5 shrink-0 text-ink-muted' />
-                <span>
-                  {isWindowsHost
-                    ? t('chat.insight.toolMenu.terminalWindows')
-                    : t('chat.insight.toolMenu.terminalBash')}
-                </span>
-              </button>
+              {hostPlatform === 'win32' ? (
+                <>
+                  <button
+                    type='button'
+                    role='menuitem'
+                    onClick={() => {
+                      setToolMenuOpen(false);
+                      onTabChange('terminal');
+                    }}
+                    className='flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-start text-[11px] text-ink hover:bg-interactive-hover'
+                  >
+                    <Terminal className='h-3.5 w-3.5 shrink-0 text-ink-muted' />
+                    <span>{t('chat.insight.toolMenu.terminalPowerShell')}</span>
+                  </button>
+                  <button
+                    type='button'
+                    role='menuitem'
+                    onClick={() => {
+                      setToolMenuOpen(false);
+                      onTabChange('terminal');
+                    }}
+                    className='flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-start text-[11px] text-ink hover:bg-interactive-hover'
+                  >
+                    <Terminal className='h-3.5 w-3.5 shrink-0 text-ink-muted' />
+                    <span>{t('chat.insight.toolMenu.terminalCmd')}</span>
+                  </button>
+                  <button
+                    type='button'
+                    role='menuitem'
+                    disabled={hostBashInstalled === false}
+                    onClick={() => {
+                      setToolMenuOpen(false);
+                      onTabChange('terminal');
+                    }}
+                    className='flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-start text-[11px] text-ink hover:bg-interactive-hover disabled:cursor-not-allowed disabled:opacity-45'
+                  >
+                    <span className='flex items-center gap-2'>
+                      <Terminal className='h-3.5 w-3.5 shrink-0 text-ink-muted' />
+                      <span>{t('chat.insight.toolMenu.terminalGitBash')}</span>
+                    </span>
+                    {hostBashInstalled === false && (
+                      <span className='text-[9.5px] text-ink-subtle'>
+                        {t('chat.insight.toolMenu.unavailableShort')}
+                      </span>
+                    )}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type='button'
+                  role='menuitem'
+                  disabled={hostBashInstalled === false}
+                  onClick={() => {
+                    setToolMenuOpen(false);
+                    onTabChange('terminal');
+                  }}
+                  className='flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-start text-[11px] text-ink hover:bg-interactive-hover disabled:cursor-not-allowed disabled:opacity-45'
+                >
+                  <span className='flex items-center gap-2'>
+                    <Terminal className='h-3.5 w-3.5 shrink-0 text-ink-muted' />
+                    <span>
+                      {hostPlatform === 'linux' || hostPlatform === 'darwin'
+                        ? t('chat.insight.toolMenu.terminalBash')
+                        : t('chat.insight.toolMenu.terminalDefault')}
+                    </span>
+                  </span>
+                  {hostPlatform === null && (
+                    <span className='text-[9.5px] text-ink-subtle'>
+                      {t('chat.insight.unverified')}
+                    </span>
+                  )}
+                </button>
+              )}
               <button
                 type='button'
                 role='menuitem'
@@ -1012,8 +1153,38 @@ export const InsightWorkspacePanel: React.FC<InsightWorkspacePanelProps> = ({
                 className='flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-start text-[11px] text-ink hover:bg-interactive-hover'
               >
                 <History className='h-3.5 w-3.5 shrink-0 text-ink-muted' />
-                <span>{t('chat.insight.tabs.history')}</span>
+                <span>{t('chat.insight.toolMenu.agentHistory')}</span>
               </button>
+              <div className='my-1 border-t border-line/70' />
+              <div
+                role='menuitem'
+                aria-disabled='true'
+                data-testid='insight-menu-mobile-emulator'
+                className='flex w-full cursor-not-allowed items-center justify-between gap-2 rounded-md px-2 py-1.5 text-start text-[11px] text-ink-subtle opacity-65'
+                title={t('chat.insight.toolMenu.emulatorUnavailableHint')}
+              >
+                <span className='flex items-center gap-2'>
+                  <Smartphone className='h-3.5 w-3.5 shrink-0' />
+                  <span>{t('chat.insight.toolMenu.newMobileEmulator')}</span>
+                </span>
+                <span className='text-[9.5px]'>
+                  {t('chat.insight.toolMenu.unavailableShort')}
+                </span>
+              </div>
+              <div
+                role='menuitem'
+                aria-disabled='true'
+                className='flex w-full cursor-not-allowed items-center justify-between gap-2 rounded-md px-2 py-1.5 text-start text-[11px] text-ink-subtle opacity-65'
+                title={t('chat.insight.toolMenu.emulatorUnavailableHint')}
+              >
+                <span className='flex items-center gap-2'>
+                  <Smartphone className='h-3.5 w-3.5 shrink-0' />
+                  <span>{t('chat.insight.toolMenu.chooseEmulatorDevice')}</span>
+                </span>
+                <span className='text-[9.5px]'>
+                  {t('chat.insight.toolMenu.unavailableShort')}
+                </span>
+              </div>
             </div>
           )}
           <button
@@ -1053,10 +1224,16 @@ export const InsightWorkspacePanel: React.FC<InsightWorkspacePanelProps> = ({
                     {t('chat.insight.labels.stage')}:{' '}
                     <strong className='text-ink'>{activity.activePhase}</strong>
                   </span>
+                  {activity.requestId && (
+                    <span className='font-mono text-[10px] text-ink-subtle'>
+                      {t('chat.insight.labels.requestId')}:{' '}
+                      <strong className='text-ink'>{activity.requestId}</strong>
+                    </span>
+                  )}
                   {activity.elapsedLabel && (
-                    <span>
+                    <span data-testid='insight-elapsed'>
                       {t('chat.insight.labels.elapsed')}:{' '}
-                      <strong className='text-ink'>
+                      <strong className='tabular-nums text-ink'>
                         {activity.elapsedLabel}
                       </strong>
                     </span>
@@ -1064,7 +1241,9 @@ export const InsightWorkspacePanel: React.FC<InsightWorkspacePanelProps> = ({
                   {activity.ttftMs !== null && (
                     <span>
                       {t('chat.insight.labels.ttft')}:{' '}
-                      <strong className='text-ink'>{activity.ttftMs}ms</strong>
+                      <strong className='tabular-nums text-ink'>
+                        {activity.ttftMs}ms
+                      </strong>
                     </span>
                   )}
                   {activity.usageSummary && (
@@ -1588,7 +1767,85 @@ export const InsightWorkspacePanel: React.FC<InsightWorkspacePanelProps> = ({
             )}
           </section>
 
-          {/* 9. Resources and references (REAL sources only) */}
+          {/* 9. Backend Architecture & Open-Source Status */}
+          <section className='border-b border-line'>
+            {renderSectionHeader(
+              'architecture',
+              t('chat.insight.sections.architecture'),
+              t('chat.insight.architectureSummary', {
+                deployed: ARCHITECTURE_MAPPING.length,
+                refs: OPEN_SOURCE_REFERENCES.length,
+              })
+            )}
+            {isSectionOpen('architecture') && (
+              <div
+                data-testid='insight-architecture-section'
+                className='space-y-3 px-3 pb-3 text-[10.5px]'
+              >
+                <div className='space-y-1'>
+                  <div className='text-[10px] font-semibold uppercase tracking-wide text-ink-subtle'>
+                    {t('chat.insight.architectureActive')}
+                  </div>
+                  {ARCHITECTURE_MAPPING.map(item => (
+                    <div
+                      key={item.id}
+                      className='rounded-md border border-line/60 bg-surface-subtle/30 p-2'
+                    >
+                      <div className='flex items-start justify-between gap-2'>
+                        <div className='min-w-0'>
+                          <div className='font-medium text-ink'>
+                            {item.layer}
+                          </div>
+                          <div className='text-[10px] text-ink-muted'>
+                            {item.implementation}
+                          </div>
+                        </div>
+                        <span
+                          className={cn(
+                            'shrink-0 rounded border px-1.5 py-0.5 text-[9.5px] font-medium',
+                            architectureBadgeClass(item.status)
+                          )}
+                        >
+                          {t(`chat.insight.architectureStatus.${item.status}`)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className='space-y-1 border-t border-line/60 pt-2'>
+                  <div className='text-[10px] font-semibold uppercase tracking-wide text-ink-subtle'>
+                    {t('chat.insight.architectureReferences')}
+                  </div>
+                  {OPEN_SOURCE_REFERENCES.map(item => (
+                    <div
+                      key={item.id}
+                      className='flex items-start justify-between gap-2 border-b border-line/40 py-1 last:border-b-0'
+                    >
+                      <div className='min-w-0'>
+                        <div className='font-medium text-ink'>
+                          {item.implementation}
+                        </div>
+                        <div className='text-[10px] text-ink-muted'>
+                          {item.detail}
+                        </div>
+                      </div>
+                      <span
+                        className={cn(
+                          'shrink-0 rounded border px-1.5 py-0.5 text-[9.5px] font-medium',
+                          architectureBadgeClass(item.status)
+                        )}
+                      >
+                        {t(`chat.insight.architectureStatus.${item.status}`)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* 10. Resources and references (REAL sources only) */}
           <section className='border-b border-line'>
             {renderSectionHeader(
               'resources',
@@ -2054,21 +2311,48 @@ export const InsightWorkspacePanel: React.FC<InsightWorkspacePanelProps> = ({
           data-testid='insight-tab-panel-history'
           className='min-h-0 flex-1 overflow-y-auto p-3'
         >
-          <div className='mb-2 flex items-center justify-between'>
+          <div className='mb-2 flex items-center justify-between gap-2'>
             <h3 className='text-xs font-semibold text-ink'>
               {t('chat.insight.sections.history')}
             </h3>
             <span className='text-[10px] text-ink-subtle'>
-              {activity.history.length} {t('chat.insight.entries')}
+              {filteredHistory.length} {t('chat.insight.entries')}
             </span>
           </div>
-          {activity.history.length === 0 ? (
+          <div
+            role='tablist'
+            aria-label={t('chat.insight.historyFilterLabel')}
+            className='mb-2.5 grid grid-cols-3 gap-1 rounded-lg border border-line bg-surface-subtle/50 p-0.5'
+          >
+            {(['workspace', 'project', 'all'] as const).map(scope => {
+              const selected = historyFilter === scope;
+              return (
+                <button
+                  key={scope}
+                  type='button'
+                  role='tab'
+                  data-testid={`history-filter-${scope}`}
+                  aria-selected={selected}
+                  onClick={() => setHistoryFilter(scope)}
+                  className={cn(
+                    'rounded-md px-2 py-1 text-[10.5px] font-medium transition-colors',
+                    selected
+                      ? 'bg-surface text-ink shadow-xs dark:bg-dark-100'
+                      : 'text-ink-muted hover:text-ink'
+                  )}
+                >
+                  {t(`chat.insight.historyFilters.${scope}`)}
+                </button>
+              );
+            })}
+          </div>
+          {filteredHistory.length === 0 ? (
             <p className='text-[11px] text-ink-muted'>
               {t('chat.insight.historyNone')}
             </p>
           ) : (
             <ul className='space-y-1.5'>
-              {activity.history.map(item => (
+              {filteredHistory.map(item => (
                 <li
                   key={item.id}
                   className='rounded-md border border-line/60 p-2 text-[11px]'
@@ -2084,6 +2368,9 @@ export const InsightWorkspacePanel: React.FC<InsightWorkspacePanelProps> = ({
                     )}
                   </div>
                   <div className='mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-ink-muted'>
+                    <span className='uppercase tracking-wide text-ink-subtle'>
+                      {t(`chat.insight.historyFilters.${item.scope}`)}
+                    </span>
                     {item.mode && <span>{item.mode}</span>}
                     {item.model && (
                       <span className='truncate font-mono'>{item.model}</span>

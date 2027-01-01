@@ -40,6 +40,10 @@ import {
   ChatToolApprovalCard,
   ChatToolCallList,
 } from '@/components/ChatToolCalls';
+import {
+  ChatProgressStatus,
+  type ChatProgressStatusProps,
+} from '@/components/chat/ChatProgressStatus';
 import { cn } from '@/utils';
 import { isCompactionSummaryContent } from '@/utils/contextUsage';
 import { ArrowDown, CornerDownRight, Sparkles } from 'lucide-react';
@@ -68,6 +72,7 @@ interface ChatMessagesProps {
   onFork?: (messageId: string) => void;
   followUpSuggestions?: string[];
   onFollowUpSelect?: (suggestion: string) => void;
+  liveExecutionActivity?: ChatProgressStatusProps | null;
 }
 
 // Group messages by their position in the conversation, handling branches
@@ -122,6 +127,7 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
   onFork,
   followUpSuggestions,
   onFollowUpSelect,
+  liveExecutionActivity,
 }) => {
   const { t } = useTranslation();
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -507,7 +513,7 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
     };
   }, []);
 
-  if (messages.length === 0 && !isStreaming) {
+  if (messages.length === 0 && !isStreaming && !liveExecutionActivity) {
     return (
       <div
         className={cn(
@@ -620,6 +626,12 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
                   }
                 : message;
 
+              const attachLiveActivity =
+                Boolean(liveExecutionActivity) &&
+                (isThisMessageStreaming ||
+                  (!isStreaming &&
+                    isLastAssistantGroup &&
+                    message.role === 'assistant'));
               renderedMessage = (
                 <ChatMessage
                   message={displayMessage}
@@ -628,6 +640,11 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
                   onRegenerate={isLastAssistantGroup ? onRegenerate : undefined}
                   onEditResend={isStreaming ? undefined : onEditResend}
                   onFork={isStreaming ? undefined : onFork}
+                  inlineActivity={
+                    attachLiveActivity && liveExecutionActivity
+                      ? liveExecutionActivity
+                      : undefined
+                  }
                   className={groupIndex === 0 ? 'mt-3 sm:mt-4' : ''}
                 />
               );
@@ -651,6 +668,13 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
                   isLastAssistantMessage={isLastAssistantGroup}
                   onRegenerate={isLastAssistantGroup ? onRegenerate : undefined}
                   onSelectBranch={onSelectBranch}
+                  inlineActivity={
+                    liveExecutionActivity &&
+                    (isStreamingThisGroup ||
+                      (!isStreaming && isLastAssistantGroup))
+                      ? liveExecutionActivity
+                      : undefined
+                  }
                   className={groupIndex === 0 ? 'mt-3 sm:mt-4' : ''}
                 />
               );
@@ -685,6 +709,16 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
           {isStreaming && toolActivities.length > 0 && (
             <ToolActivityIndicator tools={toolActivities} className='px-0' />
           )}
+          {liveExecutionActivity &&
+            (lastAssistantGroupIndex === -1 ||
+              (isStreaming &&
+                !messageGroups.some(group =>
+                  group.messages.some(m => m.id === streamingMessageId)
+                ))) && (
+              <div className='py-1.5 ps-0 sm:ps-11'>
+                <ChatProgressStatus {...liveExecutionActivity} inline />
+              </div>
+            )}
           {!isStreaming &&
             followUpSuggestions &&
             followUpSuggestions.length > 0 &&

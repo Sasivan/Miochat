@@ -27,16 +27,12 @@ import { useTranslation } from 'react-i18next';
 import {
   ArrowUp,
   Code2,
-  FolderCode,
   Ghost,
   GitFork,
   Globe,
   ImageIcon,
   MessageSquare,
-  PanelRightClose,
-  PanelRightOpen,
   Paperclip,
-  SlidersHorizontal,
 } from 'lucide-react';
 import { ChatMessages } from '@/components/ChatMessages';
 import {
@@ -46,7 +42,6 @@ import {
 } from '@/components/ChatInput';
 import { VoiceModeOverlay } from '@/components/VoiceModeOverlay';
 import { ChatControlsPanel } from '@/components/ChatControlsPanel';
-import { ChatProgressStatus } from '@/components/chat/ChatProgressStatus';
 import { InsightWorkspacePanel } from '@/components/chat/InsightWorkspacePanel';
 import type { InsightTab } from '@/components/chat/insightActivity';
 import { fusionApi, type SupervisorExecutionView } from '@/utils/api/fusionApi';
@@ -333,6 +328,9 @@ export const ChatPage: React.FC = () => {
     suggestions: string[];
   } | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
+  const [requestStartedAtMs, setRequestStartedAtMs] = useState<number | null>(
+    null
+  );
   const [workspaceSnapshot, setWorkspaceSnapshot] =
     useState<ChatWorkspaceSnapshot | null>(null);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
@@ -863,14 +861,22 @@ export const ChatPage: React.FC = () => {
       setInsightTab('insight');
       setWorkspaceDrawerOpen(true);
     };
+    const handleOpenControls = () => {
+      setControlsOpen(open => !open);
+    };
     window.addEventListener('libre:open-chat-workspace', handleOpenWorkspace);
     window.addEventListener('libre:open-insight', handleOpenInsight);
+    window.addEventListener('libre:open-chat-controls', handleOpenControls);
     return () => {
       window.removeEventListener(
         'libre:open-chat-workspace',
         handleOpenWorkspace
       );
       window.removeEventListener('libre:open-insight', handleOpenInsight);
+      window.removeEventListener(
+        'libre:open-chat-controls',
+        handleOpenControls
+      );
     };
   }, [currentSession?.id, currentSession?.isPrivate]);
 
@@ -1286,6 +1292,7 @@ export const ChatPage: React.FC = () => {
     if (!currentSession) return;
     triggerHapticFeedback('impact');
     setFollowUps(null);
+    setRequestStartedAtMs(Date.now());
 
     const effectiveWorkspaceEnabled =
       !currentSession.isPrivate &&
@@ -1673,26 +1680,12 @@ export const ChatPage: React.FC = () => {
       <div className='flex h-full min-h-0 flex-1'>
         <div className='relative h-full min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-16 sm:px-8 sm:py-20'>
           <button
-            onClick={() => setControlsOpen(open => !open)}
-            className={cn(
-              'absolute inset-e-4 top-4 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-line bg-surface/70 text-ink-muted backdrop-blur-md transition-colors hover:bg-interactive-hover hover:text-ink sm:inset-e-6 sm:top-6 dark:border-white/10 dark:bg-dark-200/70',
-              controlsOpen && 'text-primary-600 dark:text-primary-400'
-            )}
-            type='button'
-            title={t('chat.controls.title')}
-            aria-label={t('chat.controls.title')}
-            aria-expanded={controlsOpen}
-          >
-            <SlidersHorizontal className='h-4 w-4' />
-          </button>
-
-          <button
             onClick={() => startPrivateSession()}
             disabled={
               (!selectedModel && models.length === 0) ||
               (Boolean(selectedModel) && !selectedModelAvailable)
             }
-            className='absolute inset-e-15 top-4 z-10 flex items-center gap-2 rounded-full border border-line bg-surface/70 px-3 py-2 text-xs font-medium text-ink-muted backdrop-blur-md transition-colors hover:bg-interactive-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50 sm:inset-e-17 sm:top-6 dark:border-white/10 dark:bg-dark-200/70'
+            className='absolute inset-e-4 top-4 z-10 flex items-center gap-2 rounded-full border border-line bg-surface/70 px-3 py-2 text-xs font-medium text-ink-muted backdrop-blur-md transition-colors hover:bg-interactive-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50 sm:inset-e-6 sm:top-6 dark:border-white/10 dark:bg-dark-200/70'
             title={t('chat.session.privateTooltip')}
           >
             <Ghost className='h-3.5 w-3.5' />
@@ -1995,106 +1988,47 @@ export const ChatPage: React.FC = () => {
   return (
     <div className='relative flex h-full flex-col'>
       <div className='relative z-10 flex h-full flex-col'>
-        {/* One slim header row: private mode or the fork origin at the
-            start, chat controls at the end. The persona is shown and changed
-            in the composer's model picker. */}
-        <div
-          data-testid='chat-session-header'
-          className='flex h-11 shrink-0 items-center gap-2 ps-4 pe-3'
-        >
-          {currentSession?.isPrivate && (
-            <div className='flex min-w-0 items-center gap-2 text-gray-500 dark:text-dark-600'>
-              <Ghost className='h-3.5 w-3.5 shrink-0' />
-              <span className='shrink-0 text-xs font-medium'>
-                {t('chat.session.privateMode')}
-              </span>
-              <span className='hidden truncate text-[11px] text-ink-subtle sm:inline'>
-                — {t('chat.session.privateDescription')}
-              </span>
-            </div>
-          )}
-          {currentSession.settings?.forkedFrom && (
-            <button
-              type='button'
-              onClick={() =>
-                navigate(`/c/${currentSession.settings!.forkedFrom!.sessionId}`)
-              }
-              className='flex min-w-0 items-center gap-1.5 rounded-full border border-black/[0.07] bg-surface/70 px-3 py-1 text-[11px] text-gray-500 transition-colors hover:text-gray-800 dark:border-white/8 dark:bg-dark-200/70 dark:text-dark-600 dark:hover:text-dark-900'
-              data-testid='forked-from-banner'
-            >
-              <GitFork className='h-3 w-3 shrink-0' />
-              <span className='truncate'>
-                {t('chat.fork.origin', {
-                  title:
-                    currentSession.settings.forkedFrom.title ||
-                    t('chat.fork.originUnknown'),
-                })}
-              </span>
-            </button>
-          )}
-          <div className='min-w-0 flex-1' />
-          {!currentSession?.isPrivate &&
-            (Boolean(currentSession.settings?.workTaskId) ||
-              workspaceSnapshot?.enabled === true) && (
+        {/* Slim session header: private mode or fork origin only.
+            Workspace, Insight, and Chat Controls live inline and in composer popups. */}
+        {(currentSession?.isPrivate || currentSession.settings?.forkedFrom) && (
+          <div
+            data-testid='chat-session-header'
+            className='flex h-10 shrink-0 items-center gap-2 ps-4 pe-3'
+          >
+            {currentSession?.isPrivate && (
+              <div className='flex min-w-0 items-center gap-2 text-gray-500 dark:text-dark-600'>
+                <Ghost className='h-3.5 w-3.5 shrink-0' />
+                <span className='shrink-0 text-xs font-medium'>
+                  {t('chat.session.privateMode')}
+                </span>
+                <span className='hidden truncate text-[11px] text-ink-subtle sm:inline'>
+                  — {t('chat.session.privateDescription')}
+                </span>
+              </div>
+            )}
+            {currentSession.settings?.forkedFrom && (
               <button
-                onClick={() => {
-                  setInsightTab('files');
-                  setWorkspaceDrawerOpen(true);
-                }}
-                data-testid='header-workspace-button'
-                className={cn(
-                  'flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface/65 px-2.5 text-[11px] font-medium text-ink-muted backdrop-blur-md transition-colors hover:bg-interactive-hover hover:text-ink dark:border-white/10 dark:bg-dark-200/65',
-                  workspaceDrawerOpen &&
-                    insightTab === 'files' &&
-                    'border-primary-500/40 text-primary-600 dark:text-primary-400'
-                )}
                 type='button'
-                title={t('chat.workspaceInline.openProject')}
-                aria-label={t('chat.workspaceInline.openProject')}
-                aria-expanded={workspaceDrawerOpen && insightTab === 'files'}
+                onClick={() =>
+                  navigate(
+                    `/c/${currentSession.settings!.forkedFrom!.sessionId}`
+                  )
+                }
+                className='flex min-w-0 items-center gap-1.5 rounded-full border border-black/[0.07] bg-surface/70 px-3 py-1 text-[11px] text-gray-500 transition-colors hover:text-gray-800 dark:border-white/8 dark:bg-dark-200/70 dark:text-dark-600 dark:hover:text-dark-900'
+                data-testid='forked-from-banner'
               >
-                <FolderCode className='h-3.5 w-3.5 shrink-0' />
-                <span className='hidden sm:inline'>
-                  {t('chat.workspaceInline.openProject')}
+                <GitFork className='h-3 w-3 shrink-0' />
+                <span className='truncate'>
+                  {t('chat.fork.origin', {
+                    title:
+                      currentSession.settings.forkedFrom.title ||
+                      t('chat.fork.originUnknown'),
+                  })}
                 </span>
               </button>
             )}
-          <button
-            onClick={() => setWorkspaceDrawerOpen(open => !open)}
-            data-testid='header-insight-button'
-            className={cn(
-              'flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface/65 px-2.5 text-[11px] font-medium text-ink-muted backdrop-blur-md transition-colors hover:bg-interactive-hover hover:text-ink dark:border-white/10 dark:bg-dark-200/65',
-              workspaceDrawerOpen &&
-                'border-primary-500/40 text-primary-600 dark:text-primary-400'
-            )}
-            type='button'
-            title={t('chat.insight.title')}
-            aria-label={t('chat.insight.title')}
-            aria-expanded={workspaceDrawerOpen}
-          >
-            {workspaceDrawerOpen ? (
-              <PanelRightClose className='h-3.5 w-3.5 shrink-0' />
-            ) : (
-              <PanelRightOpen className='h-3.5 w-3.5 shrink-0' />
-            )}
-            <span className='hidden sm:inline'>
-              {t('chat.insight.tabs.insight')}
-            </span>
-          </button>
-          <button
-            onClick={() => setControlsOpen(open => !open)}
-            className={cn(
-              'flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-black/[0.07] bg-surface/65 text-gray-500 backdrop-blur-md transition-colors duration-150 hover:bg-surface-raised hover:text-gray-950 dark:border-white/8 dark:bg-dark-200/65 dark:text-dark-600 dark:hover:bg-dark-200 dark:hover:text-dark-950',
-              controlsOpen && 'text-primary-600 dark:text-primary-400'
-            )}
-            type='button'
-            title={t('chat.controls.title')}
-            aria-label={t('chat.controls.title')}
-            aria-expanded={controlsOpen}
-          >
-            <SlidersHorizontal className='h-3.5 w-3.5' />
-          </button>
-        </div>
+          </div>
+        )}
         <div className='flex min-h-0 flex-1'>
           <div className='relative flex min-w-0 flex-1 flex-col'>
             <ChatMessages
@@ -2113,74 +2047,71 @@ export const ChatPage: React.FC = () => {
               onFork={handleFork}
               followUpSuggestions={followUpSuggestions}
               onFollowUpSelect={suggestion => handleSendMessage(suggestion)}
+              liveExecutionActivity={
+                isStreaming ||
+                generationProgress ||
+                supervisorExecution ||
+                supervisorError
+                  ? {
+                      session: currentSession,
+                      modeHint:
+                        lastSupervisorRequest?.sessionId === currentSession.id
+                          ? lastSupervisorRequest.mode === 'fusion'
+                            ? 'fusion'
+                            : lastSupervisorRequest.mode === 'decision'
+                              ? 'decision'
+                              : 'auto'
+                          : undefined,
+                      phase: generationProgress?.phase,
+                      summary: generationProgress?.summary,
+                      isStreaming,
+                      streamingThinking,
+                      execution: supervisorExecution,
+                      toolActivities,
+                      activeToolCalls,
+                      workspaceSnapshot,
+                      error: supervisorError ?? generationProgress?.error,
+                      startedAtMs: requestStartedAtMs,
+                      onOpenInsight: () => {
+                        setInsightTab('insight');
+                        setWorkspaceDrawerOpen(true);
+                      },
+                      onCancel: supervisorBusy
+                        ? () => void handleCancelSupervisor()
+                        : undefined,
+                      onRetry:
+                        supervisorError &&
+                        !supervisorBusy &&
+                        lastSupervisorRequest?.sessionId === currentSession.id
+                          ? () => {
+                              const prev = lastSupervisorRequest;
+                              if (!prev) return;
+                              handleSendMessage(
+                                prev.message,
+                                prev.images,
+                                undefined,
+                                undefined,
+                                undefined,
+                                undefined,
+                                undefined,
+                                {
+                                  mode: prev.mode,
+                                  allowExternalMedia: prev.allowExternalMedia,
+                                  workspaceEnabled: prev.workspaceEnabled,
+                                  decisionConfig: prev.decisionConfig,
+                                  fusionConfig: prev.fusionConfig,
+                                },
+                                { userMessageId: prev.userMessageId }
+                              );
+                            }
+                          : generationProgress?.error && !supervisorExecution
+                            ? () => void regenerateLastMessage()
+                            : undefined,
+                    }
+                  : null
+              }
               className='flex-1'
             />
-            {(isStreaming ||
-              generationProgress ||
-              supervisorExecution ||
-              supervisorError) && (
-              <div className='mx-auto w-full max-w-3xl px-4 wide:max-w-none'>
-                <ChatProgressStatus
-                  session={currentSession}
-                  modeHint={
-                    lastSupervisorRequest?.sessionId === currentSession.id
-                      ? lastSupervisorRequest.mode === 'fusion'
-                        ? 'fusion'
-                        : lastSupervisorRequest.mode === 'decision'
-                          ? 'decision'
-                          : 'auto'
-                      : undefined
-                  }
-                  phase={generationProgress?.phase}
-                  summary={generationProgress?.summary}
-                  isStreaming={isStreaming}
-                  streamingThinking={streamingThinking}
-                  execution={supervisorExecution}
-                  toolActivities={toolActivities}
-                  activeToolCalls={activeToolCalls}
-                  workspaceSnapshot={workspaceSnapshot}
-                  error={supervisorError ?? generationProgress?.error}
-                  onOpenInsight={() => {
-                    setInsightTab('insight');
-                    setWorkspaceDrawerOpen(true);
-                  }}
-                  onCancel={
-                    supervisorBusy
-                      ? () => void handleCancelSupervisor()
-                      : undefined
-                  }
-                  onRetry={
-                    supervisorError &&
-                    !supervisorBusy &&
-                    lastSupervisorRequest?.sessionId === currentSession.id
-                      ? () => {
-                          const prev = lastSupervisorRequest;
-                          if (!prev) return;
-                          handleSendMessage(
-                            prev.message,
-                            prev.images,
-                            undefined,
-                            undefined,
-                            undefined,
-                            undefined,
-                            undefined,
-                            {
-                              mode: prev.mode,
-                              allowExternalMedia: prev.allowExternalMedia,
-                              workspaceEnabled: prev.workspaceEnabled,
-                              decisionConfig: prev.decisionConfig,
-                              fusionConfig: prev.fusionConfig,
-                            },
-                            { userMessageId: prev.userMessageId }
-                          );
-                        }
-                      : generationProgress?.error && !supervisorExecution
-                        ? () => void regenerateLastMessage()
-                        : undefined
-                  }
-                />
-              </div>
-            )}
             {currentSession?.shared ? (
               <div
                 className='mx-auto mb-4 w-full max-w-3xl rounded-xl border wide:max-w-none border-black/6 bg-black/2 px-4 py-3 text-center text-[13px] text-gray-500 dark:border-white/8 dark:bg-white/3 dark:text-dark-600'
@@ -2258,6 +2189,7 @@ export const ChatPage: React.FC = () => {
               workspaceToggling={workspaceToggling}
               refreshNonce={workspaceRefreshNonce}
               requestedFilePath={requestedFilePath}
+              startedAtMs={requestStartedAtMs}
               onToggleWorkspaceEnabled={handleSetWorkspaceEnabled}
               onSnapshotChange={snap =>
                 syncWorkspaceIntoSessionStore(currentSession.id, snap)

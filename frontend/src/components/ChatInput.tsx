@@ -1494,14 +1494,22 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
                 {/* [Capabilities] */}
                 <CapabilitiesPopover
+                  executionMode={executionMode}
                   thinkingAvailable={thinkingAvailable}
                   thinkingValue={activeThinking}
                   inheritedThinking={inheritedThinking}
                   onThinkingChange={think => void applyThinking(think)}
                   executionBehavior={executionBehavior}
                   onExecutionBehaviorChange={handleExecutionBehaviorChange}
-                  webSearchAvailable={webSearchOffered}
+                  webSearchAvailable={webSearchOffered && !isSupervisorMode}
                   webSearchActive={webSearchActive}
+                  webSearchDisabledReason={
+                    executionMode === 'decision'
+                      ? t('chat.composer.webSearchUnsupportedDecision')
+                      : executionMode === 'fusion'
+                        ? t('chat.composer.webSearchUnsupportedFusion')
+                        : undefined
+                  }
                   onWebSearchChange={setWebSearchActive}
                   isPrivateSession={isPrivateSession}
                   isDecisionModel={isDecisionModel}

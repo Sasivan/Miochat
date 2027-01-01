@@ -336,13 +336,13 @@ export const ChatControlsPanel: React.FC<ChatControlsPanelProps> = ({
         </button>
       </div>
 
-      <div className='scroll-region min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-2 scrollbar-thin'>
+      <div className='scroll-region min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-2 scrollbar-thin'>
         <div>
           <label
             htmlFor='chat-control-system-prompt'
             className='mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-gray-500 dark:text-dark-500'
           >
-            {t('chat.controls.systemPrompt')}
+            {t('chat.controls.sessionInstructions')}
           </label>
           <textarea
             id='chat-control-system-prompt'
@@ -350,7 +350,7 @@ export const ChatControlsPanel: React.FC<ChatControlsPanelProps> = ({
             value={systemPrompt}
             onChange={event => setSystemPrompt(event.target.value)}
             placeholder={t('chat.controls.systemPromptPlaceholder')}
-            className='min-h-[110px] w-full resize-y rounded-xl border border-black/8 bg-white p-2.5 text-[13px] leading-relaxed text-gray-900 placeholder:text-gray-400 focus:border-primary-500 focus:outline-hidden focus:ring-2 focus:ring-primary-500/30 dark:border-white/8 dark:bg-dark-50 dark:text-dark-900 dark:placeholder:text-dark-500'
+            className='min-h-[96px] w-full resize-y rounded-xl border border-black/8 bg-white p-2.5 text-[13px] leading-relaxed text-gray-900 placeholder:text-gray-400 focus:border-primary-500 focus:outline-hidden focus:ring-2 focus:ring-primary-500/30 dark:border-white/8 dark:bg-dark-50 dark:text-dark-900 dark:placeholder:text-dark-500'
           />
         </div>
 
@@ -416,75 +416,85 @@ export const ChatControlsPanel: React.FC<ChatControlsPanelProps> = ({
           </div>
         )}
 
-        <div>
-          <p className='mb-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-gray-500 dark:text-dark-500'>
-            {t('chat.controls.advancedParams')}
-          </p>
-          <p className='mb-2.5 text-[11px] leading-snug text-ink-muted'>
-            {t('chat.controls.advancedParamsDescription')}
-          </p>
-          {modelDefaults.contextCapped &&
-            modelDefaults.trainedContextLength && (
-              <p className='mb-2.5 text-[11px] leading-snug text-gray-500 dark:text-dark-600'>
-                {t('chat.controls.contextCapped', {
-                  context: effectiveDefaults.num_ctx?.toLocaleString(
-                    i18n.language
-                  ),
-                  trained: modelDefaults.trainedContextLength.toLocaleString(
-                    i18n.language
-                  ),
-                })}
-              </p>
-            )}
-          <div className='space-y-1.5'>
-            {NUMERIC_OPTIONS.map(option => {
-              const value = overrides[option.key];
-              const globalValue = effectiveDefaults[option.key];
-              const fromModel =
-                modelDefaults.options[option.key] !== undefined &&
-                pinnedForModel?.[option.key] === undefined;
-              return (
-                <div
-                  key={option.key}
-                  className='flex items-center justify-between gap-3'
-                >
-                  <label
-                    htmlFor={`chat-control-${option.key}`}
-                    className='text-[13px] text-gray-700 dark:text-dark-700'
+        <details
+          data-testid='chat-controls-advanced-section'
+          className='group rounded-xl border border-black/8 bg-black/[0.02] p-3 dark:border-white/8 dark:bg-white/[0.02]'
+        >
+          <summary className='cursor-pointer list-none text-[11px] font-semibold uppercase tracking-[0.08em] text-gray-600 transition-colors hover:text-gray-900 dark:text-dark-600 dark:hover:text-dark-900'>
+            <span className='flex items-center justify-between gap-2'>
+              <span>{t('chat.controls.advancedGenerationSettings')}</span>
+              <span className='text-[10px] font-normal normal-case tracking-normal text-ink-subtle group-open:hidden'>
+                {t('chat.controls.expandHint')}
+              </span>
+            </span>
+          </summary>
+          <div className='mt-3'>
+            <p className='mb-2.5 text-[11px] leading-snug text-ink-muted'>
+              {t('chat.controls.advancedParamsDescription')}
+            </p>
+            {modelDefaults.contextCapped &&
+              modelDefaults.trainedContextLength && (
+                <p className='mb-2.5 text-[11px] leading-snug text-gray-500 dark:text-dark-600'>
+                  {t('chat.controls.contextCapped', {
+                    context: effectiveDefaults.num_ctx?.toLocaleString(
+                      i18n.language
+                    ),
+                    trained: modelDefaults.trainedContextLength.toLocaleString(
+                      i18n.language
+                    ),
+                  })}
+                </p>
+              )}
+            <div className='space-y-1.5'>
+              {NUMERIC_OPTIONS.map(option => {
+                const value = overrides[option.key];
+                const globalValue = effectiveDefaults[option.key];
+                const fromModel =
+                  modelDefaults.options[option.key] !== undefined &&
+                  pinnedForModel?.[option.key] === undefined;
+                return (
+                  <div
+                    key={option.key}
+                    className='flex items-center justify-between gap-3'
                   >
-                    {t(`chat.controls.params.${option.labelKey}`)}
-                    {fromModel && (
-                      <span
-                        title={t('chat.controls.fromModelHint')}
-                        className='ms-1.5 text-[10px] uppercase tracking-wide text-ink-muted'
-                      >
-                        {t('chat.controls.fromModel')}
-                      </span>
-                    )}
-                  </label>
-                  <input
-                    id={`chat-control-${option.key}`}
-                    type='number'
-                    inputMode='decimal'
-                    step={option.step}
-                    min={option.min}
-                    max={option.max}
-                    value={typeof value === 'number' ? value : ''}
-                    placeholder={
-                      typeof globalValue === 'number'
-                        ? String(globalValue)
-                        : t('common.default')
-                    }
-                    onChange={event =>
-                      setNumericOverride(option.key, event.target.value)
-                    }
-                    className='w-24 rounded-lg border border-black/8 bg-white px-2 py-1 text-end text-[12px] tabular-nums text-gray-900 placeholder:text-gray-400 focus:border-primary-500 focus:outline-hidden focus:ring-2 focus:ring-primary-500/30 dark:border-white/8 dark:bg-dark-50 dark:text-dark-900 dark:placeholder:text-dark-500'
-                  />
-                </div>
-              );
-            })}
+                    <label
+                      htmlFor={`chat-control-${option.key}`}
+                      className='text-[13px] text-gray-700 dark:text-dark-700'
+                    >
+                      {t(`chat.controls.params.${option.labelKey}`)}
+                      {fromModel && (
+                        <span
+                          title={t('chat.controls.fromModelHint')}
+                          className='ms-1.5 text-[10px] uppercase tracking-wide text-ink-muted'
+                        >
+                          {t('chat.controls.fromModel')}
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      id={`chat-control-${option.key}`}
+                      type='number'
+                      inputMode='decimal'
+                      step={option.step}
+                      min={option.min}
+                      max={option.max}
+                      value={typeof value === 'number' ? value : ''}
+                      placeholder={
+                        typeof globalValue === 'number'
+                          ? String(globalValue)
+                          : t('common.default')
+                      }
+                      onChange={event =>
+                        setNumericOverride(option.key, event.target.value)
+                      }
+                      className='w-24 rounded-lg border border-black/8 bg-white px-2 py-1 text-end text-[12px] tabular-nums text-gray-900 placeholder:text-gray-400 focus:border-primary-500 focus:outline-hidden focus:ring-2 focus:ring-primary-500/30 dark:border-white/8 dark:bg-dark-50 dark:text-dark-900 dark:placeholder:text-dark-500'
+                    />
+                  </div>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        </details>
       </div>
 
       {/* The floating keyboard-shortcuts control sits in this same corner on

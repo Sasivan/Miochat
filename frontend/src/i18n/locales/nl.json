@@ -502,7 +502,11 @@
       "compaction": "Contextcompactie",
       "compactionDescription": "Wanneer de server lange gesprekken compacteert, kan deze chat zich daarvan uitsluiten en zijn volledige geschiedenis behouden.",
       "compactionDefault": "Serverstandaard",
-      "compactionOff": "Uit voor deze chat"
+      "compactionOff": "Uit voor deze chat",
+      "sessionInstructions": "Session Instructions",
+      "advancedGenerationSettings": "Advanced Generation Settings",
+      "expandHint": "Click to expand",
+      "openSessionSettings": "Session Instructions & Advanced Settings"
     },
     "message": {
       "sources": "Bronnen",
@@ -702,7 +706,11 @@
       "starterResearchTitle": "Web Research",
       "starterResearchDesc": "Find & summarize",
       "starterChatTitle": "General Chat",
-      "starterChatDesc": "Ask anything"
+      "starterChatDesc": "Ask anything",
+      "decisionManagedHint": "Model selection, fallback budget, and workspace access are managed in Decision config.",
+      "fusionManagedHint": "Proposer models, synthesis, and judge options are managed in Fusion config.",
+      "webSearchUnsupportedDecision": "Not yet supported in Decision mode.",
+      "webSearchUnsupportedFusion": "Not yet supported in Fusion mode."
     },
     "decisionConfig": {
       "description": "Let a supervisor choose the best model and plan your task.",
@@ -846,7 +854,8 @@
         "totalDeployments": "Total registered deployments",
         "ttft": "TTFT",
         "usage": "Usage",
-        "consensus": "Consensus"
+        "consensus": "Consensus",
+        "requestId": "Request ID"
       },
       "sections": {
         "overview": "Execution overview",
@@ -857,7 +866,8 @@
         "tools": "Dependencies & tools",
         "history": "Execution history",
         "diagnostics": "Backend diagnostics",
-        "resources": "Resources & references"
+        "resources": "Resources & references",
+        "architecture": "Architecture & references"
       },
       "diagnostics": {
         "api": "API",
@@ -904,7 +914,31 @@
         "terminalBash": "New Terminal (Bash)",
         "terminalWindows": "New Terminal (Shell)",
         "newBrowser": "New Browser Tab",
-        "newMarkdown": "New Markdown File"
+        "newMarkdown": "New Markdown File",
+        "terminalPowerShell": "New Terminal: PowerShell",
+        "terminalCmd": "New Terminal: CMD Prompt",
+        "terminalGitBash": "New Terminal: Git Bash",
+        "terminalDefault": "New Terminal",
+        "agentHistory": "Agent Session History",
+        "newMobileEmulator": "New Mobile Emulator",
+        "chooseEmulatorDevice": "Choose Emulator Device...",
+        "unavailableShort": "Unavailable",
+        "emulatorUnavailableHint": "Mobile emulator runtime is not available on this host."
+      },
+      "architectureSummary": "{{deployed}} active · {{refs}} references",
+      "architectureActive": "Deployed architecture",
+      "architectureReferences": "Open-source references (not deployed)",
+      "architectureStatus": {
+        "integrated": "Integrated",
+        "native": "Native Miochat",
+        "reference_only": "Reference only",
+        "unavailable": "Unavailable / unverified"
+      },
+      "historyFilterLabel": "Filter history scope",
+      "historyFilters": {
+        "workspace": "Workspace",
+        "project": "Project",
+        "all": "All"
       }
     }
   },

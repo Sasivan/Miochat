@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Miochat Design Previews — Auto, Decision & Fusion Inline Execution</title>
+    <style>
+      :root {
+        --bg: #0f1117;
+        --surface: #171a23;
+        --surface-2: #1e2230;
+        --border: #2c3144;
+        --text: #e6e9f2;
+        --muted: #9aa3b8;
+        --accent: #7c6cf6;
+        --green: #34d399;
+        --amber: #fbbf24;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        padding: 24px;
+      }
+      .banner {
+        border: 1px solid rgba(251, 191, 36, 0.4);
+        background: rgba(251, 191, 36, 0.08);
+        color: #fde68a;
+        padding: 10px 14px;
+        border-radius: 10px;
+        font-size: 13px;
+        margin-bottom: 20px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+        gap: 16px;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 14px;
+      }
+      .card-title {
+        font-size: 13px;
+        font-weight: 600;
+        margin-bottom: 10px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      .badge {
+        font-size: 10px;
+        padding: 2px 7px;
+        border-radius: 6px;
+        border: 1px solid rgba(124, 108, 246, 0.45);
+        background: rgba(124, 108, 246, 0.14);
+        color: #c4b5fd;
+      }
+      .toggle {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 12px;
+        padding: 8px 10px;
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        margin-bottom: 10px;
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 999px;
+        background: var(--green);
+        flex-shrink: 0;
+      }
+      .dot.spin { background: var(--accent); }
+      .dot.warn { background: var(--amber); }
+      .step {
+        display: flex;
+        justify-content: space-between;
+        gap: 10px;
+        font-size: 11.5px;
+        padding: 6px 0;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      }
+      .step:last-child { border-bottom: 0; }
+      .step-muted { color: var(--muted); font-size: 11px; }
+      .proposer {
+        margin-top: 8px;
+        padding: 7px 9px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.02);
+        font-size: 11px;
+        display: flex;
+        justify-content: space-between;
+      }
+      .note {
+        margin-top: 8px;
+        font-size: 10.5px;
+        color: #fde68a;
+        background: rgba(251, 191, 36, 0.08);
+        border: 1px solid rgba(251, 191, 36, 0.3);
+        border-radius: 7px;
+        padding: 6px 8px;
+      }
+      .footer {
+        margin-top: 20px;
+        font-size: 11px;
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="banner">
+      <strong>DESIGN PREVIEW ONLY</strong> — Static illustrative fixture data for layout review. Not live backend telemetry, scores, tokens, or inference output.
+    </div>
+    <div class="grid">
+      <section class="card">
+        <div class="card-title">
+          <span>Auto Mode (Inline Activity)</span>
+          <span class="badge">Preview Fixture</span>
+        </div>
+        <div class="toggle">
+          <span class="dot"></span>
+          <span class="badge">Auto</span>
+          <strong>Completed</strong>
+          <span class="step-muted" style="margin-left:auto">example-model · 6.2s</span>
+        </div>
+        <div class="step"><span>Intent Analysis</span><span class="step-muted">Code + execution</span></div>
+        <div class="step"><span>Model Routing</span><span class="step-muted">Selected compatible deployment</span></div>
+        <div class="step"><span>Project Setup</span><span class="step-muted">Deferred when Workspace off</span></div>
+        <div class="step"><span>Final Response</span><span class="step-muted">Streamed</span></div>
+      </section>
+
+      <section class="card">
+        <div class="card-title">
+          <span>Decision Mode (Inline Activity)</span>
+          <span class="badge">Preview Fixture</span>
+        </div>
+        <div class="toggle">
+          <span class="dot spin"></span>
+          <span class="badge">Decision</span>
+          <strong>Analyzing</strong>
+          <span class="step-muted" style="margin-left:auto">8.0s</span>
+        </div>
+        <div class="step"><span>Task Classification</span><span class="step-muted">Vision + coding</span></div>
+        <div class="step"><span>Capability Check</span><span class="step-muted">Filtered eligible pool</span></div>
+        <div class="step"><span>Model Selection</span><span class="step-muted">Primary + max 2 fallbacks</span></div>
+        <div class="step"><span>Execution & Validation</span><span class="step-muted">Bounded retries</span></div>
+      </section>
+
+      <section class="card">
+        <div class="card-title">
+          <span>Fusion Mode (2 Proposers)</span>
+          <span class="badge">Preview Fixture</span>
+        </div>
+        <div class="toggle">
+          <span class="dot warn"></span>
+          <span class="badge">Fusion</span>
+          <strong>Partial</strong>
+          <span class="step-muted" style="margin-left:auto">11.4s</span>
+        </div>
+        <div class="proposer"><span>Proposer A (example-a)</span><span style="color:var(--green)">Completed · 5.1s</span></div>
+        <div class="proposer"><span>Proposer B (example-b)</span><span style="color:var(--amber)">Timeout · fallback skipped</span></div>
+        <div class="step"><span>Comparison & Contradictions</span><span class="step-muted">Checked</span></div>
+        <div class="step"><span>Judge (Optional)</span><span class="step-muted">Skipped</span></div>
+        <div class="note">Honest disclosure shown when synthesis fails or a proposer times out (partial_completed).</div>
+      </section>
+    </div>
+    <p class="footer">
+      Ordinary chat turns (e.g., &ldquo;hy&rdquo;) hide coding/setup stages and render only a compact single-line toggle with mode badge, status, actual model, and elapsed time.
+    </p>
+  </body>
+</html>

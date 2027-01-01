@@ -36,6 +36,10 @@ import { GenerationStats } from '@/components/GenerationStats';
 import { ArtifactContainer } from '@/components/ArtifactContainer';
 import { DecisionResultCard } from '@/components/decisions/DecisionResultCard';
 import { readDecisionReplyMetadata } from '@/components/decisions/decisionQuestions';
+import {
+  ChatProgressStatus,
+  type ChatProgressStatusProps,
+} from '@/components/chat/ChatProgressStatus';
 import { TTSButton } from '@/components/TTSButton';
 import { formatTimestamp, cn, parseThinkingContent } from '@/utils';
 import {
@@ -121,6 +125,7 @@ interface ChatMessageProps {
   onRegenerate?: () => void;
   onEditResend?: (messageId: string, content: string) => void;
   onFork?: (messageId: string) => void;
+  inlineActivity?: ChatProgressStatusProps;
 }
 
 interface ChatAvatarProps {
@@ -227,6 +232,7 @@ const ChatMessageBase: React.FC<ChatMessageProps> = ({
   onRegenerate,
   onFork,
   onEditResend,
+  inlineActivity,
 }) => {
   const { t, i18n } = useTranslation();
   const isUser = message.role === 'user';
@@ -987,6 +993,10 @@ const ChatMessageBase: React.FC<ChatMessageProps> = ({
               </div>
             ) : (
               <div className='relative'>
+                {/* Single compact expandable mode-specific activity toggle */}
+                {inlineActivity && (
+                  <ChatProgressStatus {...inlineActivity} inline />
+                )}
                 {/* Collapsible Thinking/CoT Section */}
                 {(thinkingContent || thinkingStreaming) && (
                   <div className='mb-3 border-s border-gray-200 ps-3 dark:border-dark-300'>

@@ -34,8 +34,11 @@ import { ComposerToolsMenu } from './ComposerToolsMenu';
 import { ChatAgentLauncher } from '@/components/agents/ChatAgentLauncher';
 
 export type ExecutionBehavior = 'ask' | 'agent' | 'manual';
+export type CapabilitiesExecutionMode =
+  'direct' | 'auto' | 'decision' | 'fusion';
 
 interface CapabilitiesPopoverProps {
+  executionMode?: CapabilitiesExecutionMode;
   thinkingAvailable: boolean;
   supportsMaxThinking?: boolean;
   thinkingValue: ThinkingPreference | null | undefined;
@@ -45,6 +48,7 @@ interface CapabilitiesPopoverProps {
   onExecutionBehaviorChange: (behavior: ExecutionBehavior) => void;
   webSearchAvailable: boolean;
   webSearchActive: boolean;
+  webSearchDisabledReason?: string;
   onWebSearchChange: (active: boolean) => void;
   isPrivateSession?: boolean;
   isDecisionModel?: boolean;
@@ -62,6 +66,7 @@ interface ThinkingOption {
 }
 
 export const CapabilitiesPopover: React.FC<CapabilitiesPopoverProps> = ({
+  executionMode = 'direct',
   thinkingAvailable,
   supportsMaxThinking = false,
   thinkingValue,
@@ -71,6 +76,7 @@ export const CapabilitiesPopover: React.FC<CapabilitiesPopoverProps> = ({
   onExecutionBehaviorChange,
   webSearchAvailable,
   webSearchActive,
+  webSearchDisabledReason,
   onWebSearchChange,
   isPrivateSession = false,
   isDecisionModel = false,
@@ -122,11 +128,21 @@ export const CapabilitiesPopover: React.FC<CapabilitiesPopoverProps> = ({
       : []),
   ];
 
+  const isSupervisorExecutionMode =
+    executionMode === 'decision' || executionMode === 'fusion';
+  const showThinkingControls =
+    thinkingAvailable && !isDecisionModel && !isSupervisorExecutionMode;
+  const showExecutionControls =
+    !isPrivateSession && !isDecisionModel && !isSupervisorExecutionMode;
+  const showToolsControls =
+    !isPrivateSession && !isDecisionModel && !isSupervisorExecutionMode;
+  const webSearchEffectiveEnabled =
+    webSearchAvailable && !isDecisionModel && !isSupervisorExecutionMode;
   const activeThinking = thinkingValue ?? null;
   const hasActiveOverride =
-    executionBehavior !== 'ask' ||
-    webSearchActive ||
-    (thinkingAvailable && activeThinking !== null);
+    (showExecutionControls && executionBehavior !== 'ask') ||
+    (webSearchEffectiveEnabled && webSearchActive) ||
+    (showThinkingControls && activeThinking !== null);
 
   const behaviors: Array<{
     id: ExecutionBehavior;
@@ -207,8 +223,20 @@ export const CapabilitiesPopover: React.FC<CapabilitiesPopoverProps> = ({
             </button>
           </div>
 
+          {/* Mode-specific hint for Decision / Fusion */}
+          {isSupervisorExecutionMode && (
+            <p
+              data-testid='capabilities-mode-note'
+              className='mb-3 rounded-lg border border-line/70 bg-surface-subtle/50 px-2.5 py-2 text-[11px] leading-snug text-ink-muted dark:border-white/10 dark:bg-dark-200/40'
+            >
+              {executionMode === 'decision'
+                ? t('chat.composer.decisionManagedHint')
+                : t('chat.composer.fusionManagedHint')}
+            </p>
+          )}
+
           {/* Thinking level */}
-          {thinkingAvailable && !isDecisionModel && (
+          {showThinkingControls && (
             <div className='mb-3.5'>
               <div className='mb-1.5 flex items-center justify-between'>
                 <span className='text-[11px] font-medium text-ink-muted'>
@@ -246,7 +274,7 @@ export const CapabilitiesPopover: React.FC<CapabilitiesPopoverProps> = ({
           )}
 
           {/* Execution behavior */}
-          {!isPrivateSession && !isDecisionModel && (
+          {showExecutionControls && (
             <div className='mb-3.5'>
               <span className='mb-1.5 block text-[11px] font-medium text-ink-muted'>
                 {t('chat.composer.executionLabel')}
@@ -290,7 +318,7 @@ export const CapabilitiesPopover: React.FC<CapabilitiesPopoverProps> = ({
             </div>
           )}
 
-          {/* Web search toggle */}
+          {/* Web search toggle (honest disabled state when backend mode does not run search) */}
           {!isDecisionModel && (
             <div className='flex items-center justify-between gap-2 border-t border-line pt-2.5 dark:border-white/10'>
               <div className='flex min-w-0 items-center gap-2'>
@@ -302,9 +330,13 @@ export const CapabilitiesPopover: React.FC<CapabilitiesPopoverProps> = ({
                   <span className='block text-xs font-medium text-ink'>
                     {t('chat.composer.webSearch')}
                   </span>
-                  {!webSearchAvailable && (
-                    <span className='block text-[10px] text-ink-subtle'>
-                      {t('chat.composer.webSearchUnavailable')}
+                  {!webSearchEffectiveEnabled && (
+                    <span
+                      data-testid='capabilities-web-search-reason'
+                      className='block text-[10px] text-ink-subtle'
+                    >
+                      {webSearchDisabledReason ||
+                        t('chat.composer.webSearchUnavailable')}
                     </span>
                   )}
                 </div>
@@ -313,12 +345,12 @@ export const CapabilitiesPopover: React.FC<CapabilitiesPopoverProps> = ({
                 type='button'
                 role='switch'
                 data-testid='capabilities-web-search-toggle'
-                disabled={!webSearchAvailable}
-                aria-checked={webSearchAvailable && webSearchActive}
+                disabled={!webSearchEffectiveEnabled}
+                aria-checked={webSearchEffectiveEnabled && webSearchActive}
                 onClick={() => onWebSearchChange(!webSearchActive)}
                 className={cn(
                   'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500/50',
-                  webSearchAvailable && webSearchActive
+                  webSearchEffectiveEnabled && webSearchActive
                     ? 'border-primary-500 bg-primary-600 dark:border-primary-400 dark:bg-primary-500'
                     : 'border-line bg-surface-subtle dark:border-white/15 dark:bg-dark-200'
                 )}
@@ -326,7 +358,7 @@ export const CapabilitiesPopover: React.FC<CapabilitiesPopoverProps> = ({
                 <span
                   className={cn(
                     'inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform duration-150',
-                    webSearchAvailable && webSearchActive
+                    webSearchEffectiveEnabled && webSearchActive
                       ? 'translate-x-4 rtl:-translate-x-4'
                       : 'translate-x-0.5 rtl:-translate-x-0.5'
                   )}
@@ -336,7 +368,7 @@ export const CapabilitiesPopover: React.FC<CapabilitiesPopoverProps> = ({
           )}
 
           {/* Optional compact tool filter & custom agent launcher inside popup */}
-          {!isPrivateSession && !isDecisionModel && (
+          {showToolsControls && (
             <div className='mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5 dark:border-white/10'>
               {composerTools && onComposerToolsChange && (
                 <div className='flex items-center gap-1.5 text-[11px] text-ink-muted'>
@@ -361,6 +393,27 @@ export const CapabilitiesPopover: React.FC<CapabilitiesPopoverProps> = ({
               )}
             </div>
           )}
+
+          {/* Consolidated Session Instructions & Advanced Generation Settings trigger */}
+          <div className='mt-2.5 border-t border-line pt-2.5 dark:border-white/10'>
+            <button
+              type='button'
+              data-testid='capabilities-open-session-settings'
+              onClick={() => {
+                setOpen(false);
+                window.dispatchEvent(
+                  new CustomEvent('libre:open-chat-controls')
+                );
+              }}
+              className='flex w-full items-center justify-between gap-2 rounded-lg border border-line/70 bg-surface-subtle/50 px-2.5 py-1.5 text-[11px] font-medium text-ink transition-colors hover:border-primary-500/40 hover:bg-interactive-hover dark:border-white/10 dark:bg-dark-200/40'
+            >
+              <span>{t('chat.controls.openSessionSettings')}</span>
+              <SlidersHorizontal
+                className='h-3 w-3 shrink-0 text-ink-subtle'
+                aria-hidden='true'
+              />
+            </button>
+          </div>
         </div>
       )}
     </div>

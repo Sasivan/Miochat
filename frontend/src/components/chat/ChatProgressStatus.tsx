@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
@@ -37,12 +37,13 @@ import type { SupervisorExecutionView } from '@/utils/api/fusionApi';
 import { cn } from '@/utils';
 import {
   buildInsightActivity,
+  isActivePhase,
   type InsightWorkflowStep,
   type StepStatus,
   type WorkflowMode,
 } from './insightActivity';
 
-interface ChatProgressStatusProps {
+export interface ChatProgressStatusProps {
   session?: ChatSession | null;
   modeHint?: WorkflowMode;
   phase?: string;
@@ -54,6 +55,10 @@ interface ChatProgressStatusProps {
   activeToolCalls?: ChatToolCall[];
   workspaceSnapshot?: ChatWorkspaceSnapshot | null;
   error?: string | null;
+  /** Request start timestamp (ms) used for live ticking elapsed timer. */
+  startedAtMs?: number | null;
+  /** Render compactly inside an assistant message rather than as a full-width strip. */
+  inline?: boolean;
   onRetry?: () => void;
   onCancel?: () => void;
   onOpenInsight?: () => void;
@@ -100,7 +105,7 @@ function StepIcon({ status }: { status: StepStatus }) {
         <AlertTriangle className='h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400' />
       );
     case 'skipped':
-      return <SkipForward className='h-3 w-3 shrink-0 text-ink-subtle' />;
+      return <SkipForward className='h-3.5 w-3.5 shrink-0 text-ink-subtle' />;
     default:
       return <Circle className='h-3 w-3 shrink-0 text-ink-subtle/70' />;
   }
@@ -118,6 +123,8 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
   activeToolCalls,
   workspaceSnapshot,
   error,
+  startedAtMs,
+  inline = false,
   onRetry,
   onCancel,
   onOpenInsight,
@@ -127,6 +134,22 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
   const [expandedProposers, setExpandedProposers] = useState<
     Record<string, boolean>
   >({});
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  const activeNow =
+    Boolean(isStreaming) ||
+    (!error && isActivePhase(execution?.status ?? phase));
+
+  // Tick elapsed timer only while request is actively running; freeze on finish.
+  useEffect(() => {
+    if (!activeNow) return;
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 500);
+    return () => {
+      window.clearInterval(id);
+    };
+  }, [activeNow]);
 
   const activity = useMemo(
     () =>
@@ -142,6 +165,8 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
         toolActivities,
         activeToolCalls,
         workspaceSnapshot,
+        startedAtMs,
+        nowMs,
       }),
     [
       session,
@@ -155,6 +180,8 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
       toolActivities,
       activeToolCalls,
       workspaceSnapshot,
+      startedAtMs,
+      nowMs,
     ]
   );
 
@@ -219,38 +246,108 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
     );
   };
 
-  // Ordinary chat shows a lightweight thinking/status line only (no code bar).
+  const openInsight = () =>
+    onOpenInsight
+      ? onOpenInsight()
+      : window.dispatchEvent(new CustomEvent('libre:open-insight'));
+
+  // Ordinary chat shows a single ultra-compact expandable activity toggle
+  // inside the assistant response (no coding, setup, or workspace stages).
   if (activity.isOrdinaryChat && !error) {
     return (
       <div
         data-testid='chat-inline-execution-status'
         data-mode={activity.mode}
         data-ordinary-chat='true'
-        className='my-1.5 flex items-center justify-between gap-2 px-1 text-[11.5px] text-ink-muted'
+        data-inline={String(inline)}
+        className={cn(
+          'text-[11.5px] text-ink-muted',
+          inline
+            ? 'mb-2 inline-flex max-w-full flex-col rounded-lg border border-line/70 bg-surface-subtle/50 dark:border-white/10 dark:bg-dark-200/40'
+            : 'my-1.5 rounded-lg border border-line/70 bg-surface-subtle/40 px-2 py-1'
+        )}
       >
-        <div className='flex min-w-0 items-center gap-2'>
+        <button
+          type='button'
+          data-testid='chat-inline-activity-toggle'
+          onClick={() => setExpanded(prev => !prev)}
+          aria-expanded={expanded}
+          className='flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-start transition-colors hover:bg-interactive-hover/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary-500'
+        >
           <StepIcon status={activity.status} />
-          <span className='font-medium text-ink'>
+          <span className='shrink-0 rounded border border-line/80 bg-surface px-1.5 py-0.5 text-[10px] font-medium text-ink-muted dark:border-white/10 dark:bg-dark-100'>
+            {modeLabel}
+          </span>
+          <span className='shrink-0 font-medium text-ink'>
             {activity.thinkingSummary.active
               ? t('chat.insight.thinkingActive')
               : phaseLabel}
           </span>
-          {summary && (
-            <span className='truncate text-ink-muted'>{summary}</span>
+          {activity.actualModel && (
+            <span className='hidden max-w-[160px] truncate font-mono text-[10px] text-ink-subtle sm:inline'>
+              {activity.actualModel}
+            </span>
           )}
-        </div>
-        <button
-          type='button'
-          onClick={() =>
-            onOpenInsight
-              ? onOpenInsight()
-              : window.dispatchEvent(new CustomEvent('libre:open-insight'))
-          }
-          className='inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-ink-subtle transition-colors hover:bg-interactive-hover hover:text-ink'
-        >
-          <PanelRightOpen className='h-3 w-3' />
-          <span>{t('chat.insight.tabs.insight')}</span>
+          {activity.elapsedLabel && (
+            <span
+              data-testid='chat-inline-elapsed'
+              className='inline-flex shrink-0 items-center gap-0.5 text-[10px] tabular-nums text-ink-subtle'
+            >
+              <Clock className='h-2.5 w-2.5' aria-hidden='true' />
+              {activity.elapsedLabel}
+            </span>
+          )}
+          {expanded ? (
+            <ChevronDown className='ms-1 h-3 w-3 shrink-0 text-ink-subtle' />
+          ) : (
+            <ChevronRight className='ms-1 h-3 w-3 shrink-0 text-ink-subtle' />
+          )}
         </button>
+
+        {expanded && (
+          <div className='space-y-1.5 border-t border-line/60 px-2.5 py-2 text-[11px] text-ink-muted'>
+            <p>{t('chat.insight.ordinaryChatHint')}</p>
+            {activity.requestId && (
+              <p className='font-mono text-[10px] text-ink-subtle'>
+                {t('chat.insight.labels.requestId')}: {activity.requestId}
+              </p>
+            )}
+            <div className='flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px]'>
+              <span>
+                {t('chat.insight.labels.actualModel')}:{' '}
+                <strong className='font-mono text-ink'>
+                  {activity.actualModel ?? t('chat.insight.none')}
+                </strong>
+              </span>
+              {activity.ttftMs !== null && (
+                <span>
+                  {t('chat.insight.labels.ttft')}:{' '}
+                  <strong className='tabular-nums text-ink'>
+                    {activity.ttftMs}ms
+                  </strong>
+                </span>
+              )}
+              {activity.usageSummary && (
+                <span>
+                  {t('chat.insight.labels.usage')}:{' '}
+                  <strong className='text-ink'>
+                    {activity.usageSummary.thresholdLabel}
+                  </strong>
+                </span>
+              )}
+            </div>
+            <div className='flex items-center justify-end pt-0.5'>
+              <button
+                type='button'
+                onClick={openInsight}
+                className='inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-primary-600 hover:bg-primary-500/10 dark:text-primary-400'
+              >
+                <PanelRightOpen className='h-3 w-3' aria-hidden='true' />
+                <span>{t('chat.insight.tabs.insight')}</span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -260,22 +357,29 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
       data-testid='chat-inline-execution-status'
       data-mode={activity.mode}
       data-ordinary-chat={String(activity.isOrdinaryChat)}
-      className='my-2 border-y border-line/80 bg-surface-subtle/40 text-xs'
+      data-inline={String(inline)}
+      className={cn(
+        'text-xs',
+        inline
+          ? 'mb-2.5 rounded-xl border border-line/80 bg-surface-subtle/45 dark:border-white/10 dark:bg-dark-200/35'
+          : 'my-2 rounded-xl border border-line/80 bg-surface-subtle/40 dark:border-white/10'
+      )}
     >
-      <div className='flex items-center justify-between gap-2 px-2.5 py-2'>
+      <div className='flex items-center justify-between gap-2 px-2.5 py-1.5'>
         <button
           type='button'
+          data-testid='chat-inline-activity-toggle'
           onClick={() => setExpanded(prev => !prev)}
-          className='flex min-w-0 flex-1 items-center gap-2 text-start focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary-500'
+          className='flex min-w-0 flex-1 items-center gap-1.5 text-start focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary-500'
           aria-expanded={expanded}
         >
           <StepIcon status={activity.status} />
-          <span className='shrink-0 text-[10.5px] font-medium text-primary-600 dark:text-primary-400'>
+          <span className='shrink-0 rounded border border-primary-500/25 bg-primary-500/10 px-1.5 py-0.5 text-[10px] font-medium text-primary-700 dark:border-primary-400/30 dark:text-primary-300'>
             {modeLabel}
           </span>
           <span className='shrink-0 font-medium text-ink'>{phaseLabel}</span>
           {(summary || execution?.planSummary || error) && (
-            <span className='truncate text-ink-muted'>
+            <span className='truncate text-[11px] text-ink-muted'>
               {error ?? summary ?? execution?.planSummary}
             </span>
           )}
@@ -285,8 +389,11 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
             </span>
           )}
           {activity.elapsedLabel && (
-            <span className='hidden shrink-0 items-center gap-0.5 text-[10.5px] text-ink-subtle sm:inline-flex'>
-              <Clock className='h-2.5 w-2.5' />
+            <span
+              data-testid='chat-inline-elapsed'
+              className='hidden shrink-0 items-center gap-0.5 text-[10px] tabular-nums text-ink-subtle sm:inline-flex'
+            >
+              <Clock className='h-2.5 w-2.5' aria-hidden='true' />
               {activity.elapsedLabel}
             </span>
           )}
@@ -326,11 +433,7 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
           )}
           <button
             type='button'
-            onClick={() =>
-              onOpenInsight
-                ? onOpenInsight()
-                : window.dispatchEvent(new CustomEvent('libre:open-insight'))
-            }
+            onClick={openInsight}
             className='inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-ink-muted hover:bg-interactive-hover hover:text-ink'
             title={t('chat.insight.tabs.insight')}
           >
@@ -363,11 +466,64 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
 
       {expanded && (
         <div className='border-t border-line/70 px-3 py-2'>
+          {(activity.requestId ||
+            activity.actualModel ||
+            activity.usageSummary ||
+            activity.ttftMs !== null) && (
+            <div className='mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line/50 pb-1.5 text-[10px] text-ink-muted'>
+              {activity.actualModel && (
+                <span>
+                  {t('chat.insight.labels.actualModel')}:{' '}
+                  <strong className='font-mono text-ink'>
+                    {activity.actualModel}
+                  </strong>
+                </span>
+              )}
+              {activity.selectedModel &&
+                activity.selectedModel !== activity.actualModel && (
+                  <span>
+                    {t('chat.insight.labels.selectedModel')}:{' '}
+                    <strong className='font-mono text-ink'>
+                      {activity.selectedModel}
+                    </strong>
+                  </span>
+                )}
+              {activity.ttftMs !== null && (
+                <span>
+                  {t('chat.insight.labels.ttft')}:{' '}
+                  <strong className='tabular-nums text-ink'>
+                    {activity.ttftMs}ms
+                  </strong>
+                </span>
+              )}
+              {activity.usageSummary && (
+                <span>
+                  {t('chat.insight.labels.usage')}:{' '}
+                  <strong className='text-ink'>
+                    {activity.usageSummary.thresholdLabel}
+                  </strong>
+                </span>
+              )}
+              {activity.requestId && (
+                <span className='font-mono text-ink-subtle'>
+                  {t('chat.insight.labels.requestId')}: {activity.requestId}
+                </span>
+              )}
+            </div>
+          )}
+
           <div>
             {activity.steps
               .filter(step => step.status !== 'skipped')
               .map(renderStepRow)}
           </div>
+
+          {activity.mode === 'fusion' &&
+            activity.synthesisStatus === 'failed' && (
+              <p className='mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10.5px] text-amber-800 dark:text-amber-200'>
+                {t('chat.insight.synthesisPartialDisclosure')}
+              </p>
+            )}
 
           {activity.mode === 'fusion' && activity.proposers.length > 0 && (
             <div className='mt-2 border-t border-line/70 pt-2'>
@@ -400,7 +556,7 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
                       )}
                       {proposer.latencyMs !== null &&
                         proposer.latencyMs !== undefined && (
-                          <span className='shrink-0 text-[10px] text-ink-subtle'>
+                          <span className='shrink-0 text-[10px] tabular-nums text-ink-subtle'>
                             {proposer.latencyMs}ms
                           </span>
                         )}

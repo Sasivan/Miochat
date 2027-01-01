@@ -18,6 +18,7 @@
 import React from 'react';
 import { ChatMessage as ChatMessageType } from '@/types';
 import { ChatMessage } from '@/components/ChatMessage';
+import type { ChatProgressStatusProps } from '@/components/chat/ChatProgressStatus';
 import { cn } from '@/utils';
 import { GitBranch, Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -31,6 +32,7 @@ interface MessageBranchProps {
   isLastAssistantMessage?: boolean;
   onRegenerate?: () => void;
   onSelectBranch?: (messageId: string) => void;
+  inlineActivity?: ChatProgressStatusProps;
   className?: string;
 }
 
@@ -43,6 +45,7 @@ const MessageBranchBase: React.FC<MessageBranchProps> = ({
   isLastAssistantMessage = false,
   onRegenerate,
   onSelectBranch,
+  inlineActivity,
   className,
 }) => {
   const { t } = useTranslation();
@@ -65,6 +68,7 @@ const MessageBranchBase: React.FC<MessageBranchProps> = ({
         isStreaming={isThisMessageStreaming}
         isLastAssistantMessage={isLastAssistantMessage}
         onRegenerate={onRegenerate}
+        inlineActivity={inlineActivity}
         className={className}
       />
     );
@@ -171,6 +175,11 @@ const MessageBranchBase: React.FC<MessageBranchProps> = ({
                   }
                   onRegenerate={
                     isActive && !isStreaming ? onRegenerate : undefined
+                  }
+                  inlineActivity={
+                    isActive || isThisMessageStreaming
+                      ? inlineActivity
+                      : undefined
                   }
                   className='px-3 pb-3 text-sm!'
                 />

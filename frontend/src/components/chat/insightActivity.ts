@@ -26,7 +26,8 @@ import type {
 } from '@/utils/api/fusionApi';
 import type { PublicHealthReport } from '@/utils/api/modelApi';
 
-export type InsightTab = 'insight' | 'files' | 'terminal' | 'browser' | 'history';
+export type InsightTab =
+  'insight' | 'files' | 'terminal' | 'browser' | 'history';
 
 export type InsightSectionId =
   | 'overview'
@@ -37,6 +38,7 @@ export type InsightSectionId =
   | 'tools'
   | 'history'
   | 'diagnostics'
+  | 'architecture'
   | 'resources';
 
 export const INSIGHT_SECTION_ORDER: readonly InsightSectionId[] = [
@@ -48,7 +50,157 @@ export const INSIGHT_SECTION_ORDER: readonly InsightSectionId[] = [
   'tools',
   'history',
   'diagnostics',
+  'architecture',
   'resources',
+] as const;
+
+export type HistoryFilterScope = 'workspace' | 'project' | 'all';
+
+export type ArchitectureStatus =
+  'integrated' | 'native' | 'reference_only' | 'unavailable';
+
+export interface ArchitectureMappingEntry {
+  id: string;
+  layer: string;
+  implementation: string;
+  status: ArchitectureStatus;
+  detail: string;
+}
+
+export const ARCHITECTURE_MAPPING: readonly ArchitectureMappingEntry[] = [
+  {
+    id: 'frontend',
+    layer: 'Frontend chat interface',
+    implementation: 'Libre WebUI React frontend',
+    status: 'integrated',
+    detail: 'Inline execution toggles, composer popups, and Insight workspace.',
+  },
+  {
+    id: 'classifier',
+    layer: 'Request intent classification',
+    implementation: 'Miochat TypeScript classification pipeline',
+    status: 'native',
+    detail: 'Deterministic task/intent classification before routing.',
+  },
+  {
+    id: 'auto-router',
+    layer: 'Automatic routing',
+    implementation: 'Miochat hybrid automatic router',
+    status: 'native',
+    detail: 'Selects compatible local or configured plugin deployments.',
+  },
+  {
+    id: 'decision',
+    layer: 'Decision supervisor',
+    implementation: 'Miochat bounded Decision Supervisor',
+    status: 'native',
+    detail: 'Ranks eligible deployments with bounded retries and fallbacks.',
+  },
+  {
+    id: 'fusion',
+    layer: 'Fusion orchestration',
+    implementation: 'Miochat two-proposer Fusion pipeline',
+    status: 'native',
+    detail:
+      'Concurrent proposers, contradiction check, optional judge & synthesis.',
+  },
+  {
+    id: 'gateway',
+    layer: 'Provider gateway',
+    implementation: 'Miochat Node.js/TypeScript provider gateway',
+    status: 'native',
+    detail: 'Unified deployment keys, health states, and cooldown handling.',
+  },
+  {
+    id: 'lifecycle',
+    layer: 'Request lifecycle & validation',
+    implementation: 'UnifiedChatOrchestrator with Zod contracts',
+    status: 'native',
+    detail: 'Single durable execution foundation across all chat modes.',
+  },
+  {
+    id: 'storage',
+    layer: 'Persistence',
+    implementation: 'SQLite (solo) / PostgreSQL (team) repositories',
+    status: 'integrated',
+    detail: 'Authoritative state for sessions, executions, and feedback.',
+  },
+  {
+    id: 'streaming',
+    layer: 'Streaming transport',
+    implementation: 'Durable SSE / WebSocket event gateway',
+    status: 'integrated',
+    detail: 'Replayable streaming progress without polling silos.',
+  },
+  {
+    id: 'workspace',
+    layer: 'Project execution',
+    implementation: 'Libre Workspace runtime',
+    status: 'integrated',
+    detail:
+      'Opt-in files, commands, and live preview (deferred when inactive).',
+  },
+  {
+    id: 'quality',
+    layer: 'Rating & quality intelligence',
+    implementation: 'Native Miochat encrypted feedback & quality store',
+    status: 'native',
+    detail: 'Beta-smoothed category aggregates and capped 5% exploration.',
+  },
+  {
+    id: 'eval',
+    layer: 'Evaluation & datasets',
+    implementation: 'Native offline eval dataset suite',
+    status: 'native',
+    detail:
+      'Deterministic offline test matrix; Promptfoo is optional/reference.',
+  },
+] as const;
+
+export const OPEN_SOURCE_REFERENCES: readonly ArchitectureMappingEntry[] = [
+  {
+    id: 'ref-routellm',
+    layer: 'Routing research',
+    implementation: 'RouteLLM',
+    status: 'reference_only',
+    detail:
+      'Referenced for routing tradeoffs; not deployed as a runtime service.',
+  },
+  {
+    id: 'ref-vllm-sr',
+    layer: 'Semantic routing research',
+    implementation: 'vLLM Semantic Router',
+    status: 'reference_only',
+    detail: 'Referenced for classification design; not installed or running.',
+  },
+  {
+    id: 'ref-openfusion',
+    layer: 'Multi-model synthesis research',
+    implementation: 'OpenFusion',
+    status: 'reference_only',
+    detail: 'Referenced for proposer/synthesis patterns; not deployed.',
+  },
+  {
+    id: 'ref-langgraph',
+    layer: 'Graph orchestration research',
+    implementation: 'LangGraph',
+    status: 'reference_only',
+    detail: 'Referenced for bounded state flows; not a runtime dependency.',
+  },
+  {
+    id: 'ref-promptfoo',
+    layer: 'Evaluation tooling',
+    implementation: 'Promptfoo',
+    status: 'reference_only',
+    detail: 'Optional external eval runner; not running in this deployment.',
+  },
+  {
+    id: 'ref-langfuse',
+    layer: 'Observability reference',
+    implementation: 'Langfuse / LiteLLM / Portkey / Phoenix',
+    status: 'unavailable',
+    detail: 'Not integrated or running; zero external telemetry by design.',
+  },
 ] as const;
 
 export type WorkflowMode = 'direct' | 'auto' | 'decision' | 'fusion';
@@ -110,11 +262,20 @@ export interface InsightResourcesSnapshot {
 export interface InsightHistoryEntry {
   id: string;
   kind: 'turn' | 'execution' | 'fallback';
+  scope: 'workspace' | 'project';
   label: string;
   model?: string | null;
   mode?: string | null;
   status?: string | null;
   timestamp: number;
+}
+
+export function filterInsightHistory(
+  entries: InsightHistoryEntry[],
+  scope: HistoryFilterScope
+): InsightHistoryEntry[] {
+  if (scope === 'all') return entries;
+  return entries.filter(entry => entry.scope === scope);
 }
 
 export interface InsightActivityInput {
@@ -140,6 +301,10 @@ export interface InsightActivityInput {
   runtimeChecked?: boolean;
   runtimeAvailable?: boolean | null;
   terminalEnabled?: boolean | null;
+  /** Optional wall-clock tick (ms) supplied while request is active. */
+  nowMs?: number;
+  /** Optional request start timestamp (ms) when no execution record exists yet. */
+  startedAtMs?: number | null;
 }
 
 export interface InsightActivityModel {
@@ -151,6 +316,8 @@ export interface InsightActivityModel {
   activePhase: string;
   status: StepStatus;
   elapsedLabel: string | null;
+  elapsedMs: number | null;
+  requestId: string | null;
   selectedModel: string | null;
   actualModel: string | null;
   backupActivated: boolean;
@@ -545,11 +712,16 @@ function buildDiagnostics(
 
 function buildHistory(input: InsightActivityInput): InsightHistoryEntry[] {
   const entries: InsightHistoryEntry[] = [];
+  const hasProjectTask = Boolean(
+    input.workspaceSnapshot?.workTaskId ||
+    input.execution?.workspace?.workTaskId
+  );
 
   if (input.execution) {
     entries.push({
       id: `exec-${input.execution.executionId}`,
       kind: 'execution',
+      scope: input.execution.workspace?.workTaskId ? 'project' : 'workspace',
       label: input.execution.planSummary || input.execution.mode,
       model:
         input.execution.supervisorActualKey ??
@@ -564,6 +736,7 @@ function buildHistory(input: InsightActivityInput): InsightHistoryEntry[] {
     entries.push({
       id: `fb-${fallback.role}-${fallback.at}`,
       kind: 'fallback',
+      scope: 'workspace',
       label: `${fallback.fromDeploymentKey} -> ${fallback.toDeploymentKey}`,
       model: fallback.toDeploymentKey,
       mode: fallback.role,
@@ -574,7 +747,7 @@ function buildHistory(input: InsightActivityInput): InsightHistoryEntry[] {
 
   const recentTurns = (input.session?.messages ?? [])
     .filter(message => message.role === 'assistant')
-    .slice(-8)
+    .slice(-12)
     .reverse();
 
   for (const message of recentTurns) {
@@ -582,9 +755,14 @@ function buildHistory(input: InsightActivityInput): InsightHistoryEntry[] {
       typeof message.providerMetadata?.executionMode === 'string'
         ? message.providerMetadata.executionMode
         : null;
+    const isProjectTurn =
+      hasProjectTask ||
+      typeof message.providerMetadata?.workTaskId === 'string' ||
+      typeof message.providerMetadata?.previewUrl === 'string';
     entries.push({
       id: `turn-${message.id}`,
       kind: 'turn',
+      scope: isProjectTurn ? 'project' : 'workspace',
       label: message.content.trim().slice(0, 72) || '(empty response)',
       model: message.model ?? null,
       mode,
@@ -595,7 +773,7 @@ function buildHistory(input: InsightActivityInput): InsightHistoryEntry[] {
     });
   }
 
-  return entries.sort((a, b) => b.timestamp - a.timestamp).slice(0, 12);
+  return entries.sort((a, b) => b.timestamp - a.timestamp).slice(0, 20);
 }
 
 function stepFromStatus(
@@ -1136,15 +1314,34 @@ export function buildInsightActivity(
     safePreviewUrl(input.workspaceSnapshot?.task?.previewUrl) ??
     null;
 
+  let elapsedMs: number | null = null;
   let elapsedLabel: string | null = null;
-  if (input.execution?.createdAt) {
-    const start = Date.parse(input.execution.createdAt);
-    const end = input.execution.finishedAt
+  const parsedExecStart = input.execution?.createdAt
+    ? Date.parse(input.execution.createdAt)
+    : Number.NaN;
+  const effectiveStart = Number.isFinite(parsedExecStart)
+    ? parsedExecStart
+    : typeof input.startedAtMs === 'number' &&
+        Number.isFinite(input.startedAtMs)
+      ? input.startedAtMs
+      : Number.NaN;
+  if (Number.isFinite(effectiveStart)) {
+    const parsedExecEnd = input.execution?.finishedAt
       ? Date.parse(input.execution.finishedAt)
-      : start;
-    if (Number.isFinite(start) && Number.isFinite(end) && end >= start) {
-      const ms = end - start;
-      elapsedLabel = ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
+      : Number.NaN;
+    const effectiveEnd = Number.isFinite(parsedExecEnd)
+      ? parsedExecEnd
+      : isActive &&
+          typeof input.nowMs === 'number' &&
+          Number.isFinite(input.nowMs)
+        ? input.nowMs
+        : Number.NaN;
+    if (Number.isFinite(effectiveEnd) && effectiveEnd >= effectiveStart) {
+      elapsedMs = Math.max(0, Math.round(effectiveEnd - effectiveStart));
+      elapsedLabel =
+        elapsedMs >= 1000
+          ? `${(elapsedMs / 1000).toFixed(1)}s`
+          : `${elapsedMs}ms`;
     }
   }
 
@@ -1243,6 +1440,16 @@ export function buildInsightActivity(
       ? lastAssistant.providerMetadata.synthesisStatus
       : null);
 
+  const requestId =
+    input.execution?.executionId ??
+    (typeof lastAssistant?.providerMetadata?.requestId === 'string' &&
+    lastAssistant.providerMetadata.requestId.trim()
+      ? lastAssistant.providerMetadata.requestId.trim()
+      : typeof lastAssistant?.providerMetadata?.traceId === 'string' &&
+          lastAssistant.providerMetadata.traceId.trim()
+        ? lastAssistant.providerMetadata.traceId.trim()
+        : null);
+
   return {
     mode,
     isActive,
@@ -1252,6 +1459,8 @@ export function buildInsightActivity(
     activePhase,
     status: overallStatus,
     elapsedLabel,
+    elapsedMs,
+    requestId,
     selectedModel,
     actualModel,
     backupActivated: Boolean(input.execution?.supervisorBackupActivated),
