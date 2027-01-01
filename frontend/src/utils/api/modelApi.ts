@@ -126,12 +126,20 @@ export interface OllamaRuntimeSettings {
 }
 
 export const ollamaApi = {
+  // Backend process liveness check (distinguishes backend down from Ollama down)
+  checkBackendLive: (): Promise<ApiResponse<{ status: string }>> => {
+    if (isDemoMode()) {
+      return createDemoResponse({ status: 'ok' }, true);
+    }
+    return api.get('/health/live', { timeout: 6000 }).then(res => res.data);
+  },
+
   // Health check
   checkHealth: (): Promise<ApiResponse<{ status: string }>> => {
     if (isDemoMode()) {
       return createDemoResponse({ status: 'offline' }, false);
     }
-    return api.get('/ollama/health').then(res => res.data);
+    return api.get('/ollama/health', { timeout: 6000 }).then(res => res.data);
   },
 
   // Runtime settings: provider on/off and the gateway base URL.

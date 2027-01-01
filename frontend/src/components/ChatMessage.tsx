@@ -1118,31 +1118,52 @@ const ChatMessageBase: React.FC<ChatMessageProps> = ({
                 </div>
               )}
 
-            {/* Project Workspace activity / live preview link attached to this reply */}
+            {/* Inline workspace execution summary & optional live preview */}
             {!isUser &&
               !isSystem &&
               (typeof message.providerMetadata?.workTaskId === 'string' ||
                 typeof message.providerMetadata?.previewUrl === 'string') && (
-                <div className='mt-2.5 flex flex-wrap items-center gap-2'>
-                  <button
-                    type='button'
-                    data-testid='chat-message-workspace-badge'
-                    onClick={() =>
-                      window.dispatchEvent(
-                        new CustomEvent('libre:open-chat-workspace')
-                      )
-                    }
-                    className='inline-flex items-center gap-1.5 rounded-full border border-primary-500/30 bg-primary-50/70 px-2.5 py-1 text-[11px] font-medium text-primary-700 transition-colors hover:bg-primary-100/80 dark:bg-primary-950/35 dark:text-primary-300 dark:hover:bg-primary-900/50'
-                  >
-                    <FolderCode className='h-3.5 w-3.5 shrink-0' />
-                    <span>
+                <div
+                  data-testid='chat-message-workspace-badge'
+                  className='mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface-subtle/75 px-3 py-2 text-[11.5px] dark:border-white/10 dark:bg-dark-100/80'
+                >
+                  <div className='flex min-w-0 items-center gap-2'>
+                    <FolderCode
+                      className='h-3.5 w-3.5 shrink-0 text-primary-600 dark:text-primary-400'
+                      aria-hidden='true'
+                    />
+                    <span className='truncate font-medium text-ink'>
                       {typeof message.providerMetadata?.previewUrl ===
                         'string' &&
                       message.providerMetadata?.previewStatus === 'running'
                         ? t('chat.workspace.previewReady')
-                        : t('chat.workspace.openFromMessage')}
+                        : t('chat.workspaceInline.completedLabel')}
                     </span>
-                  </button>
+                  </div>
+                  <div className='flex shrink-0 items-center gap-1.5'>
+                    {typeof message.providerMetadata?.previewUrl === 'string' &&
+                      message.providerMetadata.previewUrl.length > 0 && (
+                        <a
+                          href={message.providerMetadata.previewUrl}
+                          target='_blank'
+                          rel='noopener noreferrer'
+                          className='inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300'
+                        >
+                          {t('chat.workspaceInline.preview')}
+                        </a>
+                      )}
+                    <button
+                      type='button'
+                      onClick={() =>
+                        window.dispatchEvent(
+                          new CustomEvent('libre:open-chat-workspace')
+                        )
+                      }
+                      className='inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-0.5 text-[10.5px] font-medium text-ink hover:bg-interactive-hover dark:border-white/10 dark:bg-dark-200'
+                    >
+                      {t('chat.workspaceInline.openProject')}
+                    </button>
+                  </div>
                 </div>
               )}
 

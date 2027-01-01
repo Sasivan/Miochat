@@ -62,6 +62,17 @@ const logger = createLogger('chat-store');
 // Startup, provider changes, and settings can refresh the catalog together.
 // Keep their failure feedback in one toast instead of stacking duplicate alerts.
 const modelCatalogErrorToastId = 'model-catalog-error';
+const sessionLoadErrorToastId = 'session-load-error';
+const ollamaStatusToastId = 'ollama-status-notice';
+const backendConnectionToastId = 'backend-connection-error';
+
+let inFlightLoadModels: Promise<void> | null = null;
+let inFlightLoadSessions: Promise<void> | null = null;
+let inFlightRetryOllama: Promise<boolean> | null = null;
+
+export type BackendConnectionStatus = 'unknown' | 'connected' | 'unreachable';
+export type OllamaConnectionStatus =
+  'unknown' | 'connected' | 'offline' | 'disabled' | 'error';
 
 /**
  * Chat settings chosen before a session exists. The welcome screen edits these
@@ -75,6 +86,16 @@ export interface DraftSessionSettings {
   decisionQuestions?: DecisionQuestions;
   /** Whether a newly created session enables its persistent Project Workspace. */
   workEnabled?: boolean;
+  /** Execution behavior chosen before the session is created. */
+  executionBehavior?: 'ask' | 'agent' | 'manual';
+  /** Decision preferences carried onto the new session. */
+  decisionConfig?: ChatSession['settings'] extends { decisionConfig?: infer T }
+    ? T
+    : never;
+  /** Fusion configuration carried onto the new session. */
+  fusionConfig?: ChatSession['settings'] extends { fusionConfig?: infer T }
+    ? T
+    : never;
 }
 
 interface ChatState {
@@ -155,7 +176,17 @@ interface ChatState {
   modelMetadata: Record<string, ModelPresentation>;
   /** False when the last model load could not reach the Ollama endpoint. */
   ollamaConnected: boolean;
-  loadModels: (options?: { quiet?: boolean }) => Promise<void>;
+  ollamaStatus: OllamaConnectionStatus;
+  ollamaError: string | null;
+  backendStatus: BackendConnectionStatus;
+  providerDiscoveryError: string | null;
+  setBackendStatus: (status: BackendConnectionStatus) => void;
+  setOllamaStatus: (
+    status: OllamaConnectionStatus,
+    error?: string | null
+  ) => void;
+  retryOllama: () => Promise<boolean>;
+  loadModels: (options?: { quiet?: boolean; force?: boolean }) => Promise<void>;
   loadPreferences: () => Promise<void>;
   /** The server's rolling context window, in messages; the meter mirrors it. */
   contextWindowMessages: number;
@@ -265,49 +296,70 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   loadSessions: async () => {
-    try {
-      set({ loading: true, error: null });
-      const response = await chatApi.getSessions();
-      if (response.success && response.data) {
-        set(prevState => {
-          const sessions = response.data || [];
-          const backendSessionIds = sessions.map(s => s.id);
-          let currentSession: ChatSession | null = null;
-          // Incognito sessions intentionally never exist in backend history.
-          if (prevState.currentSession?.isPrivate) {
-            currentSession = prevState.currentSession;
-          } else if (
-            prevState.currentSession &&
-            backendSessionIds.includes(prevState.currentSession.id)
-          ) {
-            currentSession =
-              sessions.find(s => s.id === prevState.currentSession!.id) || null;
-          } else if (sessions.length > 0) {
-            currentSession = sessions[0];
-            if (prevState.currentSession) {
-              logger.warn(
-                'Previous currentSession not found in backend sessions:',
-                prevState.currentSession.id
-              );
-              // Don't show error toast here - let the ChatPage handle URL redirect
+    if (inFlightLoadSessions) {
+      return inFlightLoadSessions;
+    }
+    const run = async () => {
+      try {
+        set({ loading: true, error: null });
+        const response = await chatApi.getSessions();
+        if (response.success && response.data) {
+          set(prevState => {
+            const sessions = response.data || [];
+            const backendSessionIds = sessions.map(s => s.id);
+            let currentSession: ChatSession | null = null;
+            // Incognito sessions intentionally never exist in backend history.
+            if (prevState.currentSession?.isPrivate) {
+              currentSession = prevState.currentSession;
+            } else if (
+              prevState.currentSession &&
+              backendSessionIds.includes(prevState.currentSession.id)
+            ) {
+              currentSession =
+                sessions.find(s => s.id === prevState.currentSession!.id) ||
+                null;
+            } else if (sessions.length > 0) {
+              currentSession = sessions[0];
+              if (prevState.currentSession) {
+                logger.warn(
+                  'Previous currentSession not found in backend sessions:',
+                  prevState.currentSession.id
+                );
+                // Don't show error toast here - let the ChatPage handle URL redirect
+              }
             }
-          }
 
-          return {
-            sessions,
-            currentSession,
-            loading: false,
-          };
+            return {
+              sessions,
+              currentSession,
+              backendStatus: 'connected',
+              loading: false,
+            };
+          });
+          toast.dismiss(sessionLoadErrorToastId);
+          toast.dismiss(backendConnectionToastId);
+        }
+      } catch (error: unknown) {
+        const isNetwork =
+          (error as { code?: string })?.code === 'ERR_NETWORK' ||
+          (error as { code?: string })?.code === 'ECONNABORTED';
+        const errorMessage = isNetwork
+          ? i18n.t('appInitialization.backendConnectionFailed')
+          : getErrorMessage(error, i18n.t('chat.toasts.loadFailed'));
+        set({
+          error: errorMessage,
+          loading: false,
+          ...(isNetwork ? { backendStatus: 'unreachable' as const } : {}),
+        });
+        toast.error(errorMessage, {
+          id: isNetwork ? backendConnectionToastId : sessionLoadErrorToastId,
         });
       }
-    } catch (error: unknown) {
-      const errorMessage = getErrorMessage(
-        error,
-        i18n.t('chat.toasts.loadFailed')
-      );
-      set({ error: errorMessage, loading: false });
-      toast.error(errorMessage);
-    }
+    };
+    inFlightLoadSessions = run().finally(() => {
+      inFlightLoadSessions = null;
+    });
+    return inFlightLoadSessions;
   },
 
   deleteSession: async (sessionId: string) => {
@@ -754,272 +806,422 @@ export const useChatStore = create<ChatState>((set, get) => ({
   setHiddenModels: (keys: string[]) => set({ hiddenModels: keys }),
   modelMetadata: {},
   ollamaConnected: false,
-  loadModels: async (options?: { quiet?: boolean }) => {
-    const quiet = options?.quiet === true;
-    try {
-      if (!quiet) {
-        set({ loading: true, error: null });
-      }
-      logger.debug('Loading models from API...');
-
-      let allModels: OllamaModel[] = [];
-      let ollamaLoadError: unknown;
-
-      // Ollama and plugins are independent providers. Keep loading configured
-      // plugin models when the local Ollama endpoint is offline.
+  ollamaStatus: 'unknown',
+  ollamaError: null,
+  backendStatus: 'unknown',
+  providerDiscoveryError: null,
+  setBackendStatus: (status: BackendConnectionStatus) =>
+    set({ backendStatus: status }),
+  setOllamaStatus: (
+    status: OllamaConnectionStatus,
+    error: string | null = null
+  ) =>
+    set({
+      ollamaStatus: status,
+      ollamaConnected: status === 'connected',
+      ollamaError: error,
+    }),
+  retryOllama: async () => {
+    if (inFlightRetryOllama) return inFlightRetryOllama;
+    const run = async (): Promise<boolean> => {
       try {
-        const ollamaResponse = await ollamaApi.getModels();
-        if (ollamaResponse.success && ollamaResponse.data) {
-          allModels = [...ollamaResponse.data];
-          logger.debug('Ollama models loaded:', ollamaResponse.data.length);
+        const healthResponse = await ollamaApi.checkHealth();
+        if (healthResponse.success) {
+          if (healthResponse.data?.status === 'disabled') {
+            set({
+              ollamaConnected: false,
+              ollamaStatus: 'disabled',
+              ollamaError: null,
+            });
+            toast.dismiss(ollamaStatusToastId);
+            return false;
+          }
+          set({
+            ollamaConnected: true,
+            ollamaStatus: 'connected',
+            ollamaError: null,
+            backendStatus: 'connected',
+          });
+          toast.dismiss(ollamaStatusToastId);
+          await get().loadModels({ quiet: true, force: true });
+          return true;
+        }
+        const msg =
+          healthResponse.error ||
+          i18n.t('appInitialization.ollamaOfflineShort');
+        set({
+          ollamaConnected: false,
+          ollamaStatus: 'offline',
+          ollamaError: msg,
+        });
+        return false;
+      } catch (err) {
+        const code = (err as { code?: string })?.code;
+        const status = (err as { response?: { status?: number } })?.response
+          ?.status;
+        if (code === 'ERR_NETWORK' || code === 'ECONNABORTED') {
+          set({
+            backendStatus: 'unreachable',
+            ollamaConnected: false,
+            ollamaStatus: 'error',
+            ollamaError: i18n.t('appInitialization.backendConnectionFailed'),
+          });
         } else {
-          ollamaLoadError = new Error(
-            ollamaResponse.error ||
-              ollamaResponse.message ||
-              i18n.t('chat.toasts.noModelProvider')
-          );
-        }
-      } catch (error) {
-        ollamaLoadError = error;
-        logger.warn(
-          'Ollama models are unavailable; continuing with plugin models:',
-          error
-        );
-      }
-
-      // Load plugin models
-      try {
-        const pluginsResponse = await pluginApi.getAllPlugins();
-        if (pluginsResponse.success && pluginsResponse.data) {
-          const activePlugins = pluginsResponse.data.filter(
-            plugin =>
-              plugin.active && plugin.type !== 'tts' && plugin.type !== 'image'
-          );
-          logger.debug(
-            '🔌 Active plugins found:',
-            activePlugins.map(p => p.name)
-          );
-
-          const pluginModels = buildPluginModels(activePlugins);
-          allModels.push(...pluginModels);
-          logger.debug('Plugin models added:', pluginModels.length);
-        }
-      } catch (pluginError) {
-        logger.error('❌ Failed to load plugin models:', pluginError);
-        if (pluginError instanceof Error) {
-          logger.error('❌ Plugin error details:', {
-            message: pluginError.message,
-            response: (
-              pluginError as { response?: { data: unknown; status: number } }
-            ).response?.data,
-            status: (
-              pluginError as { response?: { data: unknown; status: number } }
-            ).response?.status,
-            url: (pluginError as { config?: { url: string } }).config?.url,
+          set({
+            ollamaConnected: false,
+            ollamaStatus: status === 503 ? 'offline' : 'error',
+            ollamaError: i18n.t('appInitialization.ollamaOfflineShort'),
           });
         }
-        // Continue without plugin models
+        return false;
       }
-
-      // Installed agent CLIs (admin-only; the endpoint returns [] otherwise)
+    };
+    inFlightRetryOllama = run().finally(() => {
+      inFlightRetryOllama = null;
+    });
+    return inFlightRetryOllama;
+  },
+  loadModels: async (options?: { quiet?: boolean; force?: boolean }) => {
+    if (inFlightLoadModels && !options?.force) {
+      return inFlightLoadModels;
+    }
+    const quiet = options?.quiet === true;
+    const run = async () => {
       try {
-        const { agentCliApi } = await import('@/utils/api');
-        const agentResponse = await agentCliApi.getModels();
-        if (agentResponse.success && agentResponse.data) {
-          const agentModels: OllamaModel[] = agentResponse.data.map(agent => ({
-            name: agent.id,
-            model: agent.id,
-            size: 0,
-            digest: '',
-            modified_at: '',
-            details: {},
-            isAgent: true,
-            agentName: agent.name,
-            agentId: agent.agentId,
-          }));
-          allModels.push(...agentModels);
-          logger.debug('Agent CLI models added:', agentModels.length);
+        if (!quiet) {
+          set({ loading: true, error: null });
         }
-      } catch (agentError) {
-        logger.warn('Agent CLI models unavailable:', agentError);
-      }
+        logger.debug('Loading models from API...');
 
-      // Decision models: Ollama's are marked in place, a provider's added.
-      try {
-        const { decisionsApi } = await import('@/utils/api/decisionsApi');
-        const decisionResponse = await decisionsApi.getModels();
-        if (decisionResponse.success && decisionResponse.data) {
-          allModels = applyDecisionModels(allModels, decisionResponse.data);
-        }
-      } catch (decisionError) {
-        logger.warn('Decision models unavailable:', decisionError);
-      }
+        let allModels: OllamaModel[] = [];
+        let ollamaLoadError: unknown;
+        let nextOllamaStatus: OllamaConnectionStatus = 'connected';
+        let pluginLoadError: string | null = null;
+        let sawBackendNetworkError = false;
 
-      const providerModelCount = allModels.length;
-
-      // Load personas and add them as special models
-      try {
-        const { personaApi } = await import('@/utils/api');
-        const personasResponse = await personaApi.getPersonas();
-        if (personasResponse.success && personasResponse.data) {
-          const personasMap = buildPersonasById(personasResponse.data);
-          const personaModels = buildPersonaModels(personasResponse.data);
-
-          allModels.push(...personaModels);
-
-          set(state => ({ ...state, personas: personasMap }));
-        }
-      } catch (personaError) {
-        logger.error('❌ Failed to load personas:', personaError);
-        // Continue without personas
-      }
-
-      // Which models an administrator hid from the pickers. Administrators
-      // keep the full list; everyone else's selectable models drop the
-      // hidden entries (Ollama and plugin alike). Fail open: visibility is a
-      // listing refinement, never a reason to blank the picker.
-      let hiddenModels: string[] = [];
-      let modelOrder: string[] = [];
-      let starredModels: string[] = [];
-      let modelMetadata: Record<string, ModelPresentation> = {};
-      try {
-        const visibilityResponse = await ollamaApi.getModelVisibility();
-        if (visibilityResponse.success && visibilityResponse.data) {
-          hiddenModels = visibilityResponse.data.hidden ?? [];
-          modelOrder = visibilityResponse.data.order ?? [];
-          starredModels = visibilityResponse.data.starred ?? [];
-          modelMetadata = visibilityResponse.data.metadata ?? {};
-        }
-      } catch (visibilityError) {
-        logger.warn(
-          'Model visibility unavailable; showing all models:',
-          visibilityError
-        );
-      }
-      try {
-        const { useAuthStore } = await import('@/store/authStore');
-        const authState = useAuthStore.getState();
-        const viewerIsAdmin =
-          authState.isAdmin() || authState.systemInfo?.requiresAuth === false;
-        if (!viewerIsAdmin && hiddenModels.length > 0) {
-          const hidden = new Set(hiddenModels);
-          allModels = allModels.filter(
-            model => !hidden.has(modelVisibilityKey(model))
+        // Ollama and plugins are independent providers. Keep loading configured
+        // plugin models when the local Ollama endpoint is offline.
+        try {
+          const ollamaResponse = await ollamaApi.getModels();
+          if (ollamaResponse.success && ollamaResponse.data) {
+            allModels = [...ollamaResponse.data];
+            set({ backendStatus: 'connected' });
+            logger.debug('Ollama models loaded:', ollamaResponse.data.length);
+          } else {
+            nextOllamaStatus = 'offline';
+            ollamaLoadError = new Error(
+              ollamaResponse.error ||
+                ollamaResponse.message ||
+                i18n.t('appInitialization.ollamaOfflineShort')
+            );
+          }
+        } catch (error) {
+          ollamaLoadError = error;
+          const code = (error as { code?: string })?.code;
+          const httpStatus = (error as { response?: { status?: number } })
+            ?.response?.status;
+          if (code === 'ERR_NETWORK' || code === 'ECONNABORTED') {
+            sawBackendNetworkError = true;
+            nextOllamaStatus = 'error';
+          } else if (httpStatus === 503) {
+            nextOllamaStatus = 'offline';
+          } else {
+            nextOllamaStatus = 'error';
+          }
+          logger.warn(
+            'Ollama models are unavailable; continuing with plugin models:',
+            error
           );
         }
-      } catch (authError) {
-        logger.warn('Could not resolve viewer role for model list:', authError);
-      }
-      // Starred models lead, then the administrator's manual order, with
-      // anything newly discovered retaining provider order after them.
-      if (starredModels.length > 0 || modelOrder.length > 0) {
-        allModels = orderModelsByCatalogPriority(
-          allModels,
-          modelOrder,
-          starredModels
-        );
-      }
-      set({ hiddenModels, modelMetadata });
 
-      logger.debug('Total models loaded:', allModels.length);
-      const providerLoadError =
-        providerModelCount === 0 && ollamaLoadError
-          ? getErrorMessage(
-              ollamaLoadError,
-              i18n.t('chat.toasts.noModelProvider')
-            )
+        // Load plugin models
+        try {
+          const pluginsResponse = await pluginApi.getAllPlugins();
+          if (pluginsResponse.success && pluginsResponse.data) {
+            set({ backendStatus: 'connected' });
+            sawBackendNetworkError = false;
+            const activePlugins = pluginsResponse.data.filter(
+              plugin =>
+                plugin.active &&
+                plugin.type !== 'tts' &&
+                plugin.type !== 'image'
+            );
+            logger.debug(
+              '🔌 Active plugins found:',
+              activePlugins.map(p => p.name)
+            );
+
+            const pluginModels = buildPluginModels(activePlugins);
+            allModels.push(...pluginModels);
+            logger.debug('Plugin models added:', pluginModels.length);
+          } else if (pluginsResponse.error) {
+            pluginLoadError = pluginsResponse.error;
+          }
+        } catch (pluginError) {
+          const code = (pluginError as { code?: string })?.code;
+          if (code === 'ERR_NETWORK' || code === 'ECONNABORTED') {
+            sawBackendNetworkError = true;
+          }
+          pluginLoadError = getErrorMessage(
+            pluginError,
+            i18n.t('appInitialization.providerDiscoveryFailed')
+          );
+          logger.error('❌ Failed to load plugin models:', pluginError);
+        }
+
+        // Installed agent CLIs (admin-only; the endpoint returns [] otherwise)
+        try {
+          const { agentCliApi } = await import('@/utils/api');
+          const agentResponse = await agentCliApi.getModels();
+          if (agentResponse.success && agentResponse.data) {
+            const agentModels: OllamaModel[] = agentResponse.data.map(
+              agent => ({
+                name: agent.id,
+                model: agent.id,
+                size: 0,
+                digest: '',
+                modified_at: '',
+                details: {},
+                isAgent: true,
+                agentName: agent.name,
+                agentId: agent.agentId,
+              })
+            );
+            allModels.push(...agentModels);
+            logger.debug('Agent CLI models added:', agentModels.length);
+          }
+        } catch (agentError) {
+          logger.warn('Agent CLI models unavailable:', agentError);
+        }
+
+        // Decision models: Ollama's are marked in place, a provider's added.
+        try {
+          const { decisionsApi } = await import('@/utils/api/decisionsApi');
+          const decisionResponse = await decisionsApi.getModels();
+          if (decisionResponse.success && decisionResponse.data) {
+            allModels = applyDecisionModels(allModels, decisionResponse.data);
+          }
+        } catch (decisionError) {
+          logger.warn('Decision models unavailable:', decisionError);
+        }
+
+        const providerModelCount = allModels.length;
+
+        // Load personas and add them as special models
+        try {
+          const { personaApi } = await import('@/utils/api');
+          const personasResponse = await personaApi.getPersonas();
+          if (personasResponse.success && personasResponse.data) {
+            const personasMap = buildPersonasById(personasResponse.data);
+            const personaModels = buildPersonaModels(personasResponse.data);
+
+            allModels.push(...personaModels);
+
+            set(state => ({ ...state, personas: personasMap }));
+          }
+        } catch (personaError) {
+          logger.error('❌ Failed to load personas:', personaError);
+        }
+
+        // Which models an administrator hid from the pickers.
+        let hiddenModels: string[] = [];
+        let modelOrder: string[] = [];
+        let starredModels: string[] = [];
+        let modelMetadata: Record<string, ModelPresentation> = {};
+        try {
+          const visibilityResponse = await ollamaApi.getModelVisibility();
+          if (visibilityResponse.success && visibilityResponse.data) {
+            hiddenModels = visibilityResponse.data.hidden ?? [];
+            modelOrder = visibilityResponse.data.order ?? [];
+            starredModels = visibilityResponse.data.starred ?? [];
+            modelMetadata = visibilityResponse.data.metadata ?? {};
+          }
+        } catch (visibilityError) {
+          logger.warn(
+            'Model visibility unavailable; showing all models:',
+            visibilityError
+          );
+        }
+        try {
+          const { useAuthStore } = await import('@/store/authStore');
+          const authState = useAuthStore.getState();
+          const viewerIsAdmin =
+            authState.isAdmin() || authState.systemInfo?.requiresAuth === false;
+          if (!viewerIsAdmin && hiddenModels.length > 0) {
+            const hidden = new Set(hiddenModels);
+            allModels = allModels.filter(
+              model => !hidden.has(modelVisibilityKey(model))
+            );
+          }
+        } catch (authError) {
+          logger.warn(
+            'Could not resolve viewer role for model list:',
+            authError
+          );
+        }
+        if (starredModels.length > 0 || modelOrder.length > 0) {
+          allModels = orderModelsByCatalogPriority(
+            allModels,
+            modelOrder,
+            starredModels
+          );
+        }
+
+        const ollamaErrorText = ollamaLoadError
+          ? nextOllamaStatus === 'offline'
+            ? getErrorMessage(
+                ollamaLoadError,
+                i18n.t('appInitialization.ollamaOfflineShort')
+              )
+            : sawBackendNetworkError
+              ? i18n.t('appInitialization.backendConnectionFailed')
+              : getErrorMessage(
+                  ollamaLoadError,
+                  i18n.t('appInitialization.ollamaOfflineShort')
+                )
           : null;
 
-      // Validate that the currently selected model still exists in the models list
-      const currentState = get();
-      const currentSelectedModel = currentState.selectedModel;
-      const currentSelection = {
-        model: currentSelectedModel,
-        providerType: currentState.selectedProviderType,
-        providerId: currentState.selectedProviderId,
-      };
-      const modelExists = Boolean(
-        findChatModelForSelection(allModels, currentSelection)
-      );
-      const hasExplicitProvider =
-        currentState.selectedProviderType === 'ollama' ||
-        currentState.selectedProviderType === 'plugin' ||
-        currentState.selectedProviderType === 'agent';
-
-      if (currentSelectedModel && !modelExists && hasExplicitProvider) {
-        const providerLabel =
-          currentState.selectedProviderType === 'plugin'
-            ? currentState.selectedProviderId || 'plugin'
-            : currentState.selectedProviderType === 'agent'
-              ? currentState.selectedProviderId || i18n.t('common.agent')
-              : 'Ollama';
-        const unavailableError = i18n.t('chat.toasts.modelUnavailable', {
-          model: currentSelectedModel,
-          provider: providerLabel,
-        });
         set({
-          models: allModels,
-          ollamaConnected: !ollamaLoadError,
+          hiddenModels,
+          modelMetadata,
+          ollamaStatus: ollamaLoadError ? nextOllamaStatus : 'connected',
+          ollamaError: ollamaErrorText,
+          providerDiscoveryError: pluginLoadError,
+          ...(sawBackendNetworkError
+            ? { backendStatus: 'unreachable' as const }
+            : {}),
+        });
+
+        if (!ollamaLoadError) {
+          toast.dismiss(ollamaStatusToastId);
+        }
+        if (!sawBackendNetworkError) {
+          toast.dismiss(backendConnectionToastId);
+        }
+
+        logger.debug('Total models loaded:', allModels.length);
+        const providerLoadError =
+          providerModelCount === 0 && (ollamaLoadError || pluginLoadError)
+            ? sawBackendNetworkError
+              ? i18n.t('appInitialization.backendConnectionFailed')
+              : ollamaLoadError
+                ? getErrorMessage(
+                    ollamaLoadError,
+                    i18n.t('chat.toasts.noModelProvider')
+                  )
+                : pluginLoadError
+            : null;
+
+        // Validate that the currently selected model still exists in the models list
+        const currentState = get();
+        const currentSelectedModel = currentState.selectedModel;
+        const currentSelection = {
+          model: currentSelectedModel,
+          providerType: currentState.selectedProviderType,
+          providerId: currentState.selectedProviderId,
+        };
+        const modelExists = Boolean(
+          findChatModelForSelection(allModels, currentSelection)
+        );
+        const hasExplicitProvider =
+          currentState.selectedProviderType === 'ollama' ||
+          currentState.selectedProviderType === 'plugin' ||
+          currentState.selectedProviderType === 'agent';
+
+        if (currentSelectedModel && !modelExists && hasExplicitProvider) {
+          const providerLabel =
+            currentState.selectedProviderType === 'plugin'
+              ? currentState.selectedProviderId || 'plugin'
+              : currentState.selectedProviderType === 'agent'
+                ? currentState.selectedProviderId || i18n.t('common.agent')
+                : 'Ollama';
+          const unavailableError = i18n.t('chat.toasts.modelUnavailable', {
+            model: currentSelectedModel,
+            provider: providerLabel,
+          });
+          set({
+            models: allModels,
+            ollamaConnected: !ollamaLoadError,
+            loading: false,
+            error: unavailableError,
+          });
+          if (!quiet) {
+            toast.error(unavailableError, { id: modelCatalogErrorToastId });
+          }
+          return;
+        }
+
+        if (currentSelectedModel && !modelExists && allModels.length > 0) {
+          const fallbackSelection = chatModelSelectionFromModel(allModels[0]);
+          logger.debug(
+            `⚠️ Legacy selected model "${currentSelectedModel}" no longer available, falling back to "${fallbackSelection.model}"`
+          );
+          set({
+            models: allModels,
+            ollamaConnected: !ollamaLoadError,
+            loading: false,
+            selectedModel: fallbackSelection.model,
+            selectedProviderType: fallbackSelection.providerType || null,
+            selectedProviderId: fallbackSelection.providerId || null,
+            error: providerLoadError,
+          });
+          preferencesApi
+            .setDefaultModel(
+              fallbackSelection.model,
+              fallbackSelection.providerType,
+              fallbackSelection.providerId
+            )
+            .catch(error => {
+              logger.warn('Failed to save fallback default model:', error);
+            });
+          toast.success(
+            i18n.t('chat.toasts.modelSwitched', {
+              model: fallbackSelection.model,
+            })
+          );
+        } else {
+          set({
+            models: allModels,
+            ollamaConnected: !ollamaLoadError,
+            loading: false,
+            error: providerLoadError,
+          });
+        }
+        if (providerLoadError && !quiet) {
+          toast.error(providerLoadError, {
+            id: sawBackendNetworkError
+              ? backendConnectionToastId
+              : modelCatalogErrorToastId,
+          });
+        } else if (!providerLoadError && allModels.length > 0) {
+          toast.dismiss(modelCatalogErrorToastId);
+        }
+      } catch (error: unknown) {
+        logger.error('Error loading models:', error);
+        const isNetwork =
+          (error as { code?: string })?.code === 'ERR_NETWORK' ||
+          (error as { code?: string })?.code === 'ECONNABORTED';
+        const errorMessage = isNetwork
+          ? i18n.t('appInitialization.backendConnectionFailed')
+          : getErrorMessage(error, i18n.t('chat.toasts.modelsLoadFailed'));
+        set({
+          ollamaConnected: false,
+          ollamaStatus: 'error',
+          error: errorMessage,
           loading: false,
-          error: unavailableError,
+          ...(isNetwork ? { backendStatus: 'unreachable' as const } : {}),
         });
         if (!quiet) {
-          toast.error(unavailableError, { id: modelCatalogErrorToastId });
-        }
-        return;
-      }
-
-      if (currentSelectedModel && !modelExists && allModels.length > 0) {
-        // Current model is no longer available, fallback to first available model
-        const fallbackSelection = chatModelSelectionFromModel(allModels[0]);
-        logger.debug(
-          `⚠️ Legacy selected model "${currentSelectedModel}" no longer available, falling back to "${fallbackSelection.model}"`
-        );
-        set({
-          models: allModels,
-          ollamaConnected: !ollamaLoadError,
-          loading: false,
-          selectedModel: fallbackSelection.model,
-          selectedProviderType: fallbackSelection.providerType || null,
-          selectedProviderId: fallbackSelection.providerId || null,
-          error: providerLoadError,
-        });
-        preferencesApi
-          .setDefaultModel(
-            fallbackSelection.model,
-            fallbackSelection.providerType,
-            fallbackSelection.providerId
-          )
-          .catch(error => {
-            logger.warn('Failed to save fallback default model:', error);
+          toast.error(errorMessage, {
+            id: isNetwork ? backendConnectionToastId : modelCatalogErrorToastId,
           });
-        toast.success(
-          i18n.t('chat.toasts.modelSwitched', {
-            model: fallbackSelection.model,
-          })
-        );
-      } else {
-        set({
-          models: allModels,
-          ollamaConnected: !ollamaLoadError,
-          loading: false,
-          error: providerLoadError,
-        });
+        }
       }
-      if (providerLoadError && !quiet) {
-        toast.error(providerLoadError, { id: modelCatalogErrorToastId });
-      }
-    } catch (error: unknown) {
-      logger.error('Error loading models:', error);
-      const errorMessage = getErrorMessage(
-        error,
-        i18n.t('chat.toasts.modelsLoadFailed')
-      );
-      set({ ollamaConnected: false, error: errorMessage, loading: false });
-      if (!quiet) {
-        toast.error(errorMessage, { id: modelCatalogErrorToastId });
-      }
-    }
+    };
+    inFlightLoadModels = run().finally(() => {
+      inFlightLoadModels = null;
+    });
+    return inFlightLoadModels;
   },
 
   // The rolling window the server sends with each request; the context meter

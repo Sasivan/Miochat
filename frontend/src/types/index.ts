@@ -147,6 +147,32 @@ export interface ChatSessionSettings {
   workTaskId?: string;
   /** Whether workspace execution/tools are active for this chat session. */
   workEnabled?: boolean;
+  /** Unified capabilities popup execution behavior. */
+  executionBehavior?: 'ask' | 'agent' | 'manual';
+  /** Session-level Decision supervisor preferences. */
+  decisionConfig?: {
+    supervisorPrimaryKey?: string | null;
+    maxFallbacks?: number;
+    taskFocus?: 'general' | 'coding' | 'vision' | 'research';
+    useWorkspace?: boolean;
+  };
+  /** Session-level Fusion configuration (strictly opt-in execution). */
+  fusionConfig?: {
+    modelKeys?: string[];
+    proposerCount?: number;
+    synthesisModelKey?: string | null;
+    includeSynthesis?: boolean;
+    includeJudge?: boolean;
+    judgeModelKey?: string | null;
+    routingMode?:
+      | 'manual'
+      | 'recommended'
+      | 'task-based'
+      | 'capability-based'
+      | 'cost-aware'
+      | 'reliability-aware';
+    showIndividualResults?: boolean;
+  };
 }
 
 /** One question for a decision model. */

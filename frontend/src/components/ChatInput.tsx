@@ -21,8 +21,6 @@ import {
   ArrowUp,
   Square,
   Paperclip,
-  Plus,
-  Minus,
   ImageIcon,
   FileText,
   Globe,
@@ -33,18 +31,13 @@ import {
   BookOpen,
   Check,
   Columns2,
-  FolderCode,
-  Layers,
-  PanelRight,
+  X,
 } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { unlockTTSAudioPlayback } from '@/utils/ttsBatching';
 import { CodeAwareTextarea } from './CodeAwareTextarea';
-import { MediaUpload } from './MediaUpload';
 import { DocumentIndicator } from './DocumentIndicator';
 import { StructuredOutput } from './StructuredOutput';
-import { ModelSelector } from './ModelSelector';
-import { ThinkingSelector } from './ThinkingSelector';
 import { ContextMeter } from './ContextMeter';
 import { useAppStore } from '@/store/appStore';
 import { useChatStore } from '@/store/chatStore';
@@ -56,13 +49,11 @@ import {
   compareTargetsFromKeys,
   type CompareTarget,
 } from '@/components/composer/compareTargets';
-import { X } from 'lucide-react';
 import { applyPromptQueueToChatStore } from '@/utils/promptQueue';
 import { UPLOAD_ACCEPT_ATTRIBUTE } from '@/utils/documentUploadTypes';
 import {
   personaApi,
   chatApi,
-  imageGenApi,
   documentsApi,
   ollamaApi,
   searchApi,
@@ -72,10 +63,29 @@ import {
   ComposerSuggestions,
   type ComposerSuggestionsHandle,
 } from './composer/ComposerSuggestions';
-import { ComposerToolsMenu } from './composer/ComposerToolsMenu';
-import { ChatAgentLauncher } from './agents/ChatAgentLauncher';
-import { FusionPanel } from './chat/FusionPanel';
+import { ComposerAttachments } from './composer/ComposerAttachments';
 import {
+  MAX_COMPOSER_IMAGES,
+  SUPPORTED_IMAGE_MIME_TYPES,
+  collectFilesFromClipboard,
+  collectFilesFromDrop,
+  ensureAttachmentItems,
+  processAttachmentFiles,
+  type AttachmentValidationError,
+  type ComposerAttachmentItem,
+} from './composer/composerAttachments';
+import {
+  CapabilitiesPopover,
+  type ExecutionBehavior,
+} from './composer/CapabilitiesPopover';
+import {
+  UnifiedModeModelSelector,
+  type ComposerExecutionMode,
+  type DecisionConfig,
+  type FusionConfig,
+} from './composer/UnifiedModeModelSelector';
+import {
+  composerDragOverClass,
   composerSendButtonClass,
   composerSurfaceClass,
 } from './composer/composerStyles';
@@ -110,11 +120,18 @@ import { DecisionQuestionsBar } from '@/components/decisions/DecisionQuestionsBa
 
 const logger = createLogger('components:chat-input');
 
-// Below this measured composer width, secondary controls fold into the
-// attach menu so the icon row never clips.
 const COMPACT_COMPOSER_WIDTH = 560;
 
-export type ComposerExecutionMode = 'direct' | 'auto' | 'decision' | 'fusion';
+export type { ComposerExecutionMode };
+
+export interface ComposerExecutionMeta {
+  mode: ComposerExecutionMode;
+  allowExternalMedia: boolean;
+  workspaceEnabled?: boolean;
+  executionBehavior?: ExecutionBehavior;
+  decisionConfig?: DecisionConfig;
+  fusionConfig?: FusionConfig;
+}
 
 interface ChatInputProps {
   onSendMessage: (
@@ -125,11 +142,7 @@ interface ChatInputProps {
     tools?: boolean,
     toolSelection?: { builtinTools?: string[]; serverIds?: string[] },
     compareTargets?: CompareTarget[],
-    executionMeta?: {
-      mode: ComposerExecutionMode;
-      allowExternalMedia: boolean;
-      workspaceEnabled?: boolean;
-    }
+    executionMeta?: ComposerExecutionMeta
   ) => void;
   onStopGeneration: () => void;
   onCancelComparison?: (assistantMessageId: string) => void;
@@ -150,36 +163,34 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   disabled = false,
   supervisorBusy = false,
   workspaceEnabled = false,
-  workspaceOpen = false,
-  onToggleWorkspace,
-  onOpenWorkspaceDrawer,
 }) => {
   const { t } = useTranslation();
   const [message, setMessage] = useState('');
   const dictationBaseRef = useRef('');
 
   const [images, setImages] = useState<string[]>([]);
+  const [attachmentMeta, setAttachmentMeta] = useState<
+    ComposerAttachmentItem[]
+  >([]);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [allowExternalMedia, setAllowExternalMedia] = useState(false);
   const [executionMode, setExecutionMode] =
-    useState<ComposerExecutionMode>('direct');
+    useState<ComposerExecutionMode>('auto');
+  const [executionBehavior, setExecutionBehavior] =
+    useState<ExecutionBehavior>('ask');
+  const [decisionConfig, setDecisionConfig] = useState<DecisionConfig>({});
+  const [fusionConfig, setFusionConfig] = useState<FusionConfig>({});
   const [format, setFormat] = useState<string | Record<string, unknown> | null>(
     null
   );
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showStructuredOutput, setShowStructuredOutput] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
-  // Web search runs server-side through the admin-configured engine; the
-  // toggle appears only when an administrator has enabled it.
   const [webSearchAvailable, setWebSearchAvailable] = useState(false);
   const [webSearchActive, setWebSearchActive] = useState(false);
   const [compareKeys, setCompareKeys] = useState<string[]>([]);
-  // The compare picker lives in the + menu and joins the toolbar while it is
-  // open or has models picked.
   const [compareMenuOpen, setCompareMenuOpen] = useState(false);
-  const [fusionOpen, setFusionOpen] = useState(false);
   const pendingComparisons = useChatStore(state => state.pendingComparisons);
   const modelMetadata = useChatStore(state => state.modelMetadata);
-  // Native tool calls: the picker manages catalog availability itself.
-  // Private sessions never offer tools.
   const [composerTools, setComposerTools] = useState<ComposerToolsValue>(
     DEFAULT_COMPOSER_TOOLS
   );
@@ -208,15 +219,12 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const [attachingWebpage, setAttachingWebpage] = useState(false);
   const [uploadingDocument, setUploadingDocument] = useState(false);
   const [loadedPersona, setLoadedPersona] = useState<Persona | null>(null);
-  const [hasImageGenPlugins, setHasImageGenPlugins] = useState(false);
   const attachMenuRef = useRef<HTMLDivElement>(null);
   const documentInputRef = useRef<HTMLInputElement>(null);
-  // With the artifact panel splitting the screen, the composer can sit in a
-  // narrow column while the viewport is wide, so viewport breakpoints say
-  // nothing about the room it actually has. Measure the composer itself and
-  // fold secondary controls into the attach menu when it gets tight.
+  const imageInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(false);
+
   useEffect(() => {
     const node = composerRef.current;
     if (!node) return undefined;
@@ -227,16 +235,12 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
+
   const { isGenerating } = useAppStore();
   const globalGenerationOptions = useAppStore(
     state => state.preferences.generationOptions
   );
-  const imageGenerationEnabled = useAppStore(
-    state => state.preferences.imageGenSettings?.enabled === true
-  );
-  const showImageGeneration = imageGenerationEnabled && hasImageGenPlugins;
   const { currentSession, models } = useChatStore();
-  // Only the open chat's own persona counts; anything else is a leftover.
   const currentPersona =
     loadedPersona && loadedPersona.id === currentSession?.personaId
       ? loadedPersona
@@ -247,14 +251,21 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       : undefined
   );
   const currentSessionId = currentSession?.id;
-  // Comparison model picks are per chat: reset during render when the
-  // session changes (React's adjust-state-on-prop-change pattern).
-  const [compareSessionId, setCompareSessionId] = useState(currentSessionId);
-  if (compareSessionId !== currentSessionId) {
-    setCompareSessionId(currentSessionId);
+
+  // Reset per-session composer ephemeral state when switching sessions
+  const [trackedSessionId, setTrackedSessionId] = useState(currentSessionId);
+  if (trackedSessionId !== currentSessionId) {
+    setTrackedSessionId(currentSessionId);
     setCompareKeys([]);
     setCompareMenuOpen(false);
+    setExecutionBehavior(
+      currentSession?.settings?.executionBehavior ??
+        (currentSession?.settings?.workEnabled ? 'agent' : 'ask')
+    );
+    setDecisionConfig(currentSession?.settings?.decisionConfig ?? {});
+    setFusionConfig(currentSession?.settings?.fusionConfig ?? {});
   }
+
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const suggestionsRef = useRef<ComposerSuggestionsHandle>(null);
   const sessionSelection = useMemo(
@@ -283,52 +294,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     models,
     sessionSelection
   );
-  // A decision model answers typed questions about each message; the text
-  // model controls (web search, tools, thinking, comparison, structured
-  // output) mean nothing to it.
   const isDecisionModel =
     findChatModelForSelection(models, sessionSelection)?.isDecision === true;
   const webSearchOffered = webSearchAvailable && !isDecisionModel;
 
-  useEffect(() => {
-    const handleOpenFusion = () => {
-      if (!isPrivateSession && !isDecisionModel) {
-        setFusionOpen(true);
-      }
-    };
-    window.addEventListener('libre:open-fusion', handleOpenFusion);
-    return () => {
-      window.removeEventListener('libre:open-fusion', handleOpenFusion);
-    };
-  }, [isDecisionModel, isPrivateSession]);
-
-  // Check if image generation plugins are available
-  useEffect(() => {
-    let cancelled = false;
-
-    const checkImageGenPlugins = async () => {
-      try {
-        const response = await imageGenApi.getPlugins();
-        if (cancelled) return;
-        setHasImageGenPlugins(
-          !!(response.success && response.data && response.data.length > 0)
-        );
-      } catch {
-        if (cancelled) return;
-        setHasImageGenPlugins(false);
-      }
-    };
-
-    if (imageGenerationEnabled) {
-      void checkImageGenPlugins();
-    }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [imageGenerationEnabled]);
-
-  // Close the attach menu on outside clicks.
+  // Close the attach menu on outside clicks or Escape.
   useEffect(() => {
     if (!attachMenuOpen) return;
     const handleClickOutside = (event: MouseEvent) => {
@@ -338,9 +308,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       ) {
         setAttachMenuOpen(false);
         setWebpageUrl(null);
+        setKnowledgeMenuOpen(false);
       }
     };
-    // Escape closes the menu and hands focus back to the button that opened it.
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       setAttachMenuOpen(false);
@@ -362,7 +332,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     setKnowledgeMenuOpen(false);
   };
 
-  // Load collections lazily when the knowledge submenu opens.
   useEffect(() => {
     if (!knowledgeMenuOpen) return;
     let cancelled = false;
@@ -373,18 +342,12 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           setCollections(response.data);
         }
       })
-      .catch(() => {
-        // The submenu simply stays empty on failure.
-      });
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [knowledgeMenuOpen]);
 
-  // Thinking is a property of the conversation, not of one message: it is kept
-  // on the session so a reload, a regenerate, and the chat controls panel all
-  // agree about it. What "default" resolves to — the pinned or global setting
-  // — travels along so the button reflects what the next reply actually does.
   const activeThinking = currentSession?.settings?.generationOptions?.think;
   const inheritedThinking =
     pinnedModelOptions?.think ?? globalGenerationOptions?.think ?? null;
@@ -393,12 +356,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     () => models.find(model => model.name === currentSession?.model),
     [models, currentSession?.model]
   );
-  // Asking a model that cannot reason to reason is an error from Ollama, so
-  // the toggle only appears where thinking means something. Models reached
-  // through a plugin answer for themselves; Ollama says what it supports, and
-  // where it says nothing the toggle is offered rather than hidden. The answer
-  // is stored with the model it was read for, so switching models never shows
-  // the previous model's answer.
+
   const [modelDefaults, setModelDefaults] = useState<{
     model: string;
     supportsThinking?: boolean;
@@ -409,9 +367,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
   useEffect(() => {
     const model = currentSession?.model;
-    // Only a model resolved as a local Ollama model is worth asking Ollama
-    // about: while the list is loading, and for agents, personas, and plugin
-    // models, the lookup would 404 against a name Ollama has never heard of.
     if (
       !model ||
       models.length === 0 ||
@@ -421,7 +376,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     ) {
       return;
     }
-
     let cancelled = false;
     void ollamaApi
       .getModelDefaults(model)
@@ -435,10 +389,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           contextCapped: response.data.contextCapped,
         });
       })
-      .catch(() => {
-        // A model that cannot be inspected keeps the toggle available.
-      });
-
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -457,9 +408,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       : ollamaThinkingSupported !== false)
   );
 
-  // How full the model's context is. The window comes from the same settings
-  // the request runs with, so the meter measures against what will actually
-  // be sent rather than against a default nobody uses.
   const contextBudget = resolveContextBudget({
     model: activeModelEntry,
     sessionOptions: currentSession?.settings?.generationOptions,
@@ -486,8 +434,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     ]
   );
 
-  // Undo one optimistic settings field whose save did not reach the server.
-  // Applied to the latest settings so a later successful change survives.
+  const attachmentItems = useMemo(
+    () => ensureAttachmentItems(images, attachmentMeta),
+    [attachmentMeta, images]
+  );
+
   const restoreSessionSetting = <
     K extends keyof NonNullable<ChatSession['settings']>,
   >(
@@ -513,6 +464,30 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           : session
       ),
     }));
+  };
+
+  const persistSessionSettingsPatch = async (
+    patch: Partial<NonNullable<ChatSession['settings']>>
+  ) => {
+    if (!currentSession) return;
+    const settings = { ...currentSession.settings, ...patch };
+    useChatStore.setState(state => ({
+      currentSession:
+        state.currentSession?.id === currentSession.id
+          ? { ...state.currentSession, settings }
+          : state.currentSession,
+      sessions: state.sessions.map(session =>
+        session.id === currentSession.id ? { ...session, settings } : session
+      ),
+    }));
+    if (currentSession.isPrivate) return;
+    try {
+      await chatApi.updateSession(currentSession.id, {
+        settings,
+      } as Partial<ChatSession>);
+    } catch (error) {
+      logger.error('Failed to persist session settings patch:', error);
+    }
   };
 
   const saveDecisionQuestions = async (
@@ -552,12 +527,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
   const applyThinking = async (think: ThinkingPreference | null) => {
     if (!currentSession) return;
-
     const generationOptions = {
       ...(currentSession.settings?.generationOptions ?? {}),
     };
-    // "Model default" is the absence of a setting, so it is removed rather
-    // than stored.
     if (think === null) delete generationOptions.think;
     else generationOptions.think = think;
 
@@ -592,6 +564,34 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     }
   };
 
+  const handleExecutionBehaviorChange = (next: ExecutionBehavior) => {
+    setExecutionBehavior(next);
+    if (next === 'ask') {
+      setComposerTools({ ...composerTools, enabled: false });
+    } else {
+      setComposerTools({ ...composerTools, enabled: true });
+    }
+    void persistSessionSettingsPatch({
+      executionBehavior: next,
+      workEnabled: next === 'agent',
+    });
+  };
+
+  const handleDecisionConfigChange = (next: DecisionConfig) => {
+    setDecisionConfig(next);
+    void persistSessionSettingsPatch({
+      decisionConfig: next,
+      ...(next.useWorkspace !== undefined
+        ? { workEnabled: next.useWorkspace }
+        : {}),
+    });
+  };
+
+  const handleFusionConfigChange = (next: FusionConfig) => {
+    setFusionConfig(next);
+    void persistSessionSettingsPatch({ fusionConfig: next });
+  };
+
   const attachedCollectionIds =
     currentSession?.settings?.knowledgeCollectionIds ?? [];
 
@@ -605,7 +605,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       knowledgeCollectionIds: next.length > 0 ? next : undefined,
     };
 
-    // Optimistic local update; persisted below for non-private sessions.
     useChatStore.setState(state => ({
       currentSession:
         state.currentSession?.id === currentSession.id
@@ -647,17 +646,30 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const transcribing = dictation.phase === 'transcribing';
   const speechSupported = dictation.supported;
   const providerSttModel = dictation.providerModel;
-  const providerSpeechSources = dictation.sources.filter(
-    source => source.kind === 'provider'
-  );
 
-  const handleDocumentSelected = async (
-    event: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-    closeAttachMenu();
+  const showAttachmentErrors = (errors: AttachmentValidationError[]) => {
+    for (const err of errors) {
+      if (err.code === 'max_count') {
+        toast.error(
+          t('chat.composer.attachmentMaxCount', { count: err.maxCount ?? 10 })
+        );
+      } else if (err.code === 'too_large') {
+        toast.error(
+          t('chat.composer.attachmentTooLarge', { name: err.fileName })
+        );
+      } else if (err.code === 'unsupported_type') {
+        toast.error(
+          t('chat.composer.attachmentUnsupported', { name: err.fileName })
+        );
+      } else {
+        toast.error(
+          t('chat.composer.attachmentReadFailed', { name: err.fileName })
+        );
+      }
+    }
+  };
+
+  const uploadDocumentFile = async (file: File) => {
     setUploadingDocument(true);
     try {
       const response = await documentsApi.uploadDocument(
@@ -678,6 +690,82 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     }
   };
 
+  const ingestFiles = async (files: File[]) => {
+    if (files.length === 0 || disabled) return;
+    const result = await processAttachmentFiles(files, {
+      currentCount: images.length,
+      maxImages: MAX_COMPOSER_IMAGES,
+    });
+    if (result.items.length > 0) {
+      setImages(prev => [...prev, ...result.items.map(item => item.dataUrl)]);
+      setAttachmentMeta(prev => [...prev, ...result.items]);
+    }
+    for (const docFile of result.documentFiles) {
+      void uploadDocumentFile(docFile);
+    }
+    if (result.errors.length > 0) {
+      showAttachmentErrors(result.errors);
+    }
+  };
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = collectFilesFromClipboard(event.clipboardData);
+    if (files.length === 0) return;
+    event.preventDefault();
+    void ingestFiles(files);
+  };
+
+  const handleDragOver = (event: React.DragEvent<HTMLDivElement>) => {
+    if (disabled) return;
+    if (event.dataTransfer.types.includes('Files')) {
+      event.preventDefault();
+      if (!isDragOver) setIsDragOver(true);
+    }
+  };
+
+  const handleDragLeave = (event: React.DragEvent<HTMLDivElement>) => {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      return;
+    }
+    setIsDragOver(false);
+  };
+
+  const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDragOver(false);
+    if (disabled) return;
+    const files = collectFilesFromDrop(event.dataTransfer);
+    void ingestFiles(files);
+  };
+
+  const handleImageFilesSelected = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const files = event.target.files ? Array.from(event.target.files) : [];
+    event.target.value = '';
+    closeAttachMenu();
+    await ingestFiles(files);
+  };
+
+  const handleDocumentSelected = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    closeAttachMenu();
+    await uploadDocumentFile(file);
+  };
+
+  const handleRemoveAttachment = (index: number) => {
+    setImages(prev => {
+      const next = prev.filter((_, i) => i !== index);
+      if (next.length === 0) setAllowExternalMedia(false);
+      return next;
+    });
+    setAttachmentMeta(prev => prev.filter((_, i) => i !== index));
+  };
+
   const handleAttachWebpage = async () => {
     const url = webpageUrl?.trim();
     if (!url || attachingWebpage) return;
@@ -692,11 +780,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         toast.error(response.error || t('chat.input.menu.attachFailed'));
       }
     } catch (error) {
-      const message =
+      const detail =
         (error as { response?: { data?: { error?: string } } })?.response?.data
           ?.error || t('chat.input.menu.attachFailed');
       logger.error('Webpage attach failed:', error);
-      toast.error(message);
+      toast.error(detail);
     } finally {
       setAttachingWebpage(false);
     }
@@ -740,7 +828,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
     if (!message.trim()) return;
     if (isGenerating || supervisorBusy) {
-      // A second prompt during direct/auto generation queues instead of being dropped.
       if (
         !supervisorBusy &&
         !isSupervisorMode &&
@@ -765,14 +852,27 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       return;
     }
 
-    const toolsRequest =
+    const effectiveTools =
       isPrivateSession || isDecisionModel || isSupervisorMode
         ? {}
-        : composerToolsRequest(composerTools);
+        : executionBehavior === 'ask' && !composerTools.enabled
+          ? {}
+          : composerToolsRequest({
+              ...composerTools,
+              enabled:
+                executionBehavior === 'agent' ||
+                executionBehavior === 'manual' ||
+                composerTools.enabled,
+            });
     const compareTargets =
       isPrivateSession || isDecisionModel || isSupervisorMode
         ? []
         : compareTargetsFromKeys(models, compareKeys);
+    const effectiveWorkspace =
+      executionBehavior === 'agent' ||
+      Boolean(workspaceEnabled) ||
+      (executionMode === 'decision' && Boolean(decisionConfig.useWorkspace));
+
     onSendMessage(
       message.trim(),
       images.length > 0 ? images : undefined,
@@ -780,17 +880,21 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       !isSupervisorMode && webSearchOffered && webSearchActive
         ? true
         : undefined,
-      toolsRequest.tools,
-      toolsRequest.toolSelection,
+      effectiveTools.tools,
+      effectiveTools.toolSelection,
       compareTargets.length > 0 ? compareTargets : undefined,
       {
         mode: executionMode,
         allowExternalMedia,
-        workspaceEnabled: Boolean(workspaceEnabled),
+        workspaceEnabled: effectiveWorkspace,
+        executionBehavior,
+        decisionConfig,
+        fusionConfig,
       }
     );
     setMessage('');
     setImages([]);
+    setAttachmentMeta([]);
     setAllowExternalMedia(false);
   };
 
@@ -803,40 +907,27 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     }
   };
 
-  const handleStopGeneration = () => {
-    onStopGeneration();
-  };
-
-  // Auto-resize textarea
   useEffect(() => {
     const textarea = textareaRef.current;
     if (textarea) {
       textarea.style.height = 'auto';
-      // An empty box keeps its natural height: Chromium counts the wrapped
-      // placeholder in scrollHeight, which would grow the bar on narrow
-      // screens before anything has been typed.
       textarea.style.height = message
-        ? `${Math.min(textarea.scrollHeight, 200)}px`
+        ? `${Math.min(textarea.scrollHeight, 180)}px`
         : '';
     }
   }, [message]);
 
-  // Load current persona when session changes. A chat opened while another
-  // one's persona is still loading must not inherit that persona, so a
-  // response for a session the user already left is dropped.
   useEffect(() => {
     const sessionId = currentSession?.id;
     const personaId = currentSession?.personaId;
     if (!sessionId || !personaId) return undefined;
     let cancelled = false;
-    // Clear the personaId from the session to prevent repeated requests
     const clearReference = () => {
       const { currentSession: latest, setCurrentSession } =
         useChatStore.getState();
       if (latest?.id !== sessionId) return;
       setCurrentSession({ ...latest, personaId: undefined });
     };
-
     const loadCurrentPersona = async () => {
       try {
         const response = await personaApi.getPersona(personaId);
@@ -844,7 +935,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         if (response.success && response.data) {
           setLoadedPersona(response.data);
         } else {
-          logger.warn(`Persona ${personaId} not found, clearing reference`);
           clearReference();
         }
       } catch (error) {
@@ -853,58 +943,40 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         clearReference();
       }
     };
-
     void loadCurrentPersona();
     return () => {
       cancelled = true;
     };
   }, [currentSession?.id, currentSession?.personaId]);
 
-  const handleModelOrPersonaChange = async (
-    event: React.ChangeEvent<HTMLSelectElement>
-  ) => {
-    const selection = chatModelSelectionFromKey(
-      selectorModels,
-      event.target.value
-    );
-    if (!selection) return;
-    if (!currentSession) return;
-
+  const handleSelectModelKey = async (optionKey: string) => {
+    const selection = chatModelSelectionFromKey(selectorModels, optionKey);
+    if (!selection || !currentSession) return;
     try {
-      // Check if the selected value is a persona
       if (selection.model.startsWith('persona:')) {
         const personaId = selection.model.slice('persona:'.length);
-
-        // Verify the persona is still available before changing the session.
         const personaResponse = await personaApi.getPersona(personaId);
         if (!personaResponse.success || !personaResponse.data) {
           toast.error(t('chat.persona.loadFailed'));
           return;
         }
-
-        // Update session with persona and its model
         const response = await chatApi.updateSession(currentSession.id, {
-          personaId: personaId,
-          model: selection.model, // Keep the persona model string (persona:xxx)
+          personaId,
+          model: selection.model,
           providerType: 'ollama',
           providerId: null,
         });
-
         if (response.success && response.data) {
-          // Update both currentSession and the sessions array
           const { sessions } = useChatStore.getState();
-          const updatedSessions = sessions.map(s =>
-            s.id === currentSession.id ? response.data! : s
-          );
           useChatStore.setState({
-            sessions: updatedSessions,
+            sessions: sessions.map(s =>
+              s.id === currentSession.id ? response.data! : s
+            ),
             currentSession: response.data,
           });
-
           toast.success(t('chat.persona.applied'));
         }
       } else {
-        // It's a regular model - update the model and clear persona
         const response = await chatApi.updateSession(currentSession.id, {
           model: selection.model,
           providerType: selection.providerType,
@@ -915,18 +987,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               : null,
           personaId: null,
         });
-
         if (response.success && response.data) {
-          // Update both currentSession and the sessions array
           const { sessions } = useChatStore.getState();
-          const updatedSessions = sessions.map(s =>
-            s.id === currentSession.id ? response.data! : s
-          );
           useChatStore.setState({
-            sessions: updatedSessions,
+            sessions: sessions.map(s =>
+              s.id === currentSession.id ? response.data! : s
+            ),
             currentSession: response.data,
           });
-
           toast.success(t('chat.model.updated'));
         }
       }
@@ -953,9 +1021,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     !isDecisionModel &&
     Boolean(currentSession) &&
     compareModelOptions(models, compareCurrentKey).length > 0;
-  const webSearchLabel = webSearchActive
-    ? t('chat.input.webSearchOn')
-    : t('chat.input.webSearchOff');
   const micLabel =
     transcribing || speechStarting
       ? t('common.cancel')
@@ -966,33 +1031,34 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               provider: providerSttModel.plugin,
             })
           : t('chat.input.voiceInput');
+
   return (
     <div className='pointer-events-none'>
-      {/* Centered container matching chat messages width */}
       <div
         ref={composerRef}
         className='pointer-events-auto mx-auto w-full max-w-3xl px-4 sm:px-6 md:px-8 wide:max-w-none wide:md:px-12'
       >
-        {/* Advanced Features Panel */}
-        {showAdvanced && (
-          <div className='mb-2 animate-slide-up rounded-2xl border border-black/[0.07] bg-surface/90 p-4 shadow-[0_12px_40px_rgba(15,23,42,0.08)] backdrop-blur-xl dark:border-white/8 dark:bg-dark-200/90'>
-            <MediaUpload
-              images={images}
-              onImagesChange={next => {
-                setImages(next);
-                if (next.length === 0) setAllowExternalMedia(false);
-              }}
-              maxImages={10}
-              sessionId={currentSession?.id}
-              disabled={disabled}
-            />
-            {!isDecisionModel && (
-              <StructuredOutput format={format} onFormatChange={setFormat} />
-            )}
+        {/* Optional Structured Output panel (only opened explicitly from attach menu) */}
+        {showStructuredOutput && !isDecisionModel && (
+          <div className='mb-2 rounded-2xl border border-line bg-surface/95 p-3 shadow-lg backdrop-blur-xl dark:border-white/10 dark:bg-dark-100/95'>
+            <div className='mb-2 flex items-center justify-between'>
+              <span className='text-xs font-medium text-ink'>
+                {t('chat.input.menu.structuredOutput')}
+              </span>
+              <button
+                type='button'
+                onClick={() => setShowStructuredOutput(false)}
+                aria-label={t('common.close')}
+                className='rounded-full p-1 text-ink-subtle hover:bg-interactive-hover hover:text-ink'
+              >
+                <X className='h-3.5 w-3.5' />
+              </button>
+            </div>
+            <StructuredOutput format={format} onFormatChange={setFormat} />
           </div>
         )}
 
-        {/* External Media Consent Banner (always visible when attached images may route externally) */}
+        {/* External Media Consent Banner */}
         {requiresExternalConsent && (
           <label
             data-testid='external-media-consent'
@@ -1012,8 +1078,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           </label>
         )}
 
-        {/* Main Input Area - Unified Input Bar */}
-        <div className='pb-2.5 pt-1.5 sm:pb-3'>
+        <div className='pb-2.5 pt-1 sm:pb-3'>
           {currentSessionId &&
             !isPrivateSession &&
             (currentSession?.settings?.promptQueue?.length ?? 0) > 0 && (
@@ -1022,6 +1087,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 queue={currentSession!.settings!.promptQueue!}
               />
             )}
+
           {currentSessionId &&
             pendingComparisons.some(
               entry => entry.sessionId === currentSessionId
@@ -1035,7 +1101,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   .map(entry => (
                     <span
                       key={entry.assistantMessageId}
-                      className='flex items-center gap-1.5 rounded-full border border-black/[0.07] bg-surface/70 px-2.5 py-1 text-[12px] text-gray-600 dark:border-white/8 dark:bg-dark-200/70 dark:text-dark-700'
+                      className='flex items-center gap-1.5 rounded-full border border-line bg-surface-subtle px-2.5 py-1 text-[11px] text-ink-muted'
                       data-testid='pending-comparison'
                     >
                       <Loader2 className='h-3 w-3 animate-spin' />
@@ -1048,7 +1114,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                           onClick={() =>
                             onCancelComparison(entry.assistantMessageId)
                           }
-                          className='rounded-full p-0.5 text-gray-400 hover:text-red-500'
+                          className='rounded-full p-0.5 text-ink-subtle hover:text-red-500'
                           aria-label={t('common.cancel')}
                         >
                           <X className='h-3 w-3' aria-hidden='true' />
@@ -1058,6 +1124,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   ))}
               </div>
             )}
+
           {isDecisionModel && currentSession && (
             <DecisionQuestionsBar
               questions={currentSession.settings?.decisionQuestions}
@@ -1065,10 +1132,25 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               disabled={disabled}
             />
           )}
+
           <form onSubmit={handleSubmit}>
-            {/* Unified Input Container: text row above, controls row below. */}
-            <div data-composer-box='' className={composerSurfaceClass}>
-              {/* Text Input Area */}
+            <div
+              data-composer-box=''
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+              className={cn(
+                composerSurfaceClass,
+                isDragOver && composerDragOverClass
+              )}
+            >
+              {/* Attachments row positioned ABOVE the message input */}
+              <ComposerAttachments
+                items={attachmentItems}
+                onRemove={handleRemoveAttachment}
+                disabled={disabled}
+              />
+
               <ComposerSuggestions
                 ref={suggestionsRef}
                 message={message}
@@ -1078,6 +1160,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   textareaRef.current?.focus();
                 }}
               />
+
               <CodeAwareTextarea
                 ref={textareaRef}
                 value={message}
@@ -1085,57 +1168,50 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   setMessage(e.target.value)
                 }
                 onKeyDown={handleKeyDown}
+                onPaste={handlePaste}
                 placeholder={t('chat.input.placeholder')}
                 aria-label={t('chat.input.placeholder')}
                 disabled={disabled}
-                className='m-0! block w-full min-h-9 max-h-[160px] resize-none rounded-none! border-0! bg-transparent! px-2! pt-1.5! pb-2! shadow-none! scrollbar-thin scrollbar-thumb-gray-300 placeholder:text-ink-subtle focus:border-0! focus:bg-transparent! focus:shadow-none! focus:ring-0! dark:scrollbar-thumb-dark-400 text-[0.9375rem] leading-relaxed touch-manipulation'
+                className='m-0! block w-full min-h-8 max-h-[160px] resize-none rounded-none! border-0! bg-transparent! px-1.5! pt-1! pb-1.5! shadow-none! scrollbar-thin scrollbar-thumb-gray-300 placeholder:text-ink-subtle focus:border-0! focus:bg-transparent! focus:shadow-none! focus:ring-0! dark:scrollbar-thumb-dark-400 text-[0.9rem] leading-relaxed touch-manipulation'
                 rows={1}
               />
 
-              <div className='flex items-center gap-1.5'>
-                {/* Attach menu - Integrated Left */}
+              {/* Compact Bottom Toolbar: [Attach] ... [Capabilities] [Mode/Model] [Send] */}
+              <div className='flex items-center gap-1'>
+                {/* [Attach] */}
                 <div ref={attachMenuRef} className='relative shrink-0'>
-                  <Button
+                  <button
                     type='button'
-                    variant='ghost'
-                    size='sm'
+                    data-testid='composer-attach-button'
                     onClick={() => {
-                      if (showAdvanced) {
-                        setShowAdvanced(false);
-                        return;
-                      }
                       setAttachMenuOpen(open => !open);
                       setWebpageUrl(null);
+                      setKnowledgeMenuOpen(false);
                     }}
                     className={cn(
-                      'h-9 w-9 p-0! rounded-full shrink-0',
-                      'bg-surface-subtle text-ink-muted hover:bg-hover-solid hover:text-ink dark:bg-surface-raised dark:hover:bg-surface-overlay',
-                      'transition-colors duration-150 touch-manipulation',
-                      hasAdvancedFeatures &&
-                        'text-primary-600 dark:text-primary-400',
-                      (showAdvanced || attachMenuOpen) &&
-                        'bg-hover-solid text-ink'
+                      'relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-muted transition-colors duration-150 hover:bg-interactive-hover hover:text-ink focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500/40 touch-manipulation',
+                      (attachMenuOpen || hasAdvancedFeatures) &&
+                        'text-primary-600 dark:text-primary-400'
                     )}
                     title={t('chat.input.attachments')}
                     aria-label={t('chat.input.attachments')}
-                    aria-expanded={showAdvanced || attachMenuOpen}
+                    aria-expanded={attachMenuOpen}
                   >
                     {uploadingDocument || attachingWebpage ? (
                       <Loader2 className='h-4 w-4 animate-spin' />
-                    ) : hasAdvancedFeatures ? (
-                      <div className='relative flex items-center justify-center'>
-                        <Paperclip className='h-4 w-4' />
-                        <div className='absolute -top-0.5 -inset-e-0.5 h-2 w-2 bg-primary-500 dark:bg-primary-400 rounded-full ring-2 ring-white dark:ring-dark-50' />
-                      </div>
-                    ) : showAdvanced ? (
-                      <Minus className='h-4 w-4' />
                     ) : (
-                      <Plus className='h-4 w-4' />
+                      <Paperclip className='h-4 w-4' aria-hidden='true' />
                     )}
-                  </Button>
+                    {hasAdvancedFeatures && (
+                      <span
+                        aria-hidden='true'
+                        className='absolute top-1 inset-e-1 h-1.5 w-1.5 rounded-full bg-primary-500 dark:bg-primary-400'
+                      />
+                    )}
+                  </button>
 
                   {attachMenuOpen && (
-                    <div className='absolute bottom-full inset-s-0 z-30 mb-2 w-72 rounded-2xl border border-black/8 bg-surface/95 p-1.5 shadow-[0_16px_48px_rgba(15,23,42,0.16)] backdrop-blur-xl animate-scale-in dark:border-white/9 dark:bg-dark-100/95'>
+                    <div className='absolute bottom-full inset-s-0 z-30 mb-2 w-64 rounded-2xl border border-line bg-surface/98 p-1.5 shadow-xl backdrop-blur-xl dark:border-white/12 dark:bg-dark-100/98'>
                       {knowledgeMenuOpen ? (
                         <div className='p-1'>
                           <p className='mb-1 px-1.5 text-[11px] font-medium text-ink-muted'>
@@ -1158,14 +1234,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                                     void toggleCollection(collection.id)
                                   }
                                   className={cn(
-                                    'flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-start text-[13px] text-gray-700 hover:bg-gray-100 dark:text-dark-800 dark:hover:bg-dark-200',
+                                    'flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-start text-[12.5px] text-ink hover:bg-interactive-hover',
                                     attached &&
                                       'text-primary-600 dark:text-primary-400'
                                   )}
                                   aria-pressed={attached}
                                 >
                                   <span className='flex min-w-0 items-center gap-2'>
-                                    <BookOpen className='h-4 w-4 shrink-0' />
+                                    <BookOpen className='h-3.5 w-3.5 shrink-0' />
                                     <span className='truncate'>
                                       {collection.name}
                                     </span>
@@ -1180,7 +1256,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                           <button
                             type='button'
                             onClick={() => setKnowledgeMenuOpen(false)}
-                            className='mt-1 w-full rounded-lg border-t border-gray-100 px-2.5 py-1.5 text-start text-xs text-gray-500 hover:bg-gray-100 dark:border-dark-300 dark:text-dark-600 dark:hover:bg-dark-200'
+                            className='mt-1 w-full rounded-lg border-t border-line px-2.5 py-1.5 text-start text-xs text-ink-muted hover:bg-interactive-hover'
                           >
                             {t('common.back')}
                           </button>
@@ -1211,7 +1287,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                             placeholder='https://…'
                             autoFocus
                             dir='ltr'
-                            className='w-full rounded-lg border border-black/8 bg-white px-2.5 py-1.5 text-[13px] text-gray-900 placeholder:text-gray-400 focus:border-primary-500 focus:outline-hidden focus:ring-2 focus:ring-primary-500/30 dark:border-white/8 dark:bg-dark-50 dark:text-dark-900'
+                            className='w-full rounded-lg border border-line bg-surface-subtle px-2.5 py-1.5 text-[12.5px] text-ink placeholder:text-ink-subtle focus:border-primary-500 focus:outline-hidden'
                           />
                           <div className='mt-2 flex justify-end gap-1.5'>
                             <Button
@@ -1237,83 +1313,55 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         <>
                           <button
                             type='button'
-                            onClick={() => {
-                              setShowAdvanced(true);
-                              closeAttachMenu();
-                            }}
-                            className='flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-start text-[13px] text-gray-700 hover:bg-gray-100 dark:text-dark-800 dark:hover:bg-dark-200'
+                            data-testid='attach-image-option'
+                            onClick={() => imageInputRef.current?.click()}
+                            className='flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-start text-[12.5px] text-ink hover:bg-interactive-hover'
                           >
-                            <ImageIcon className='h-4 w-4 text-gray-500 dark:text-dark-600' />
+                            <ImageIcon className='h-4 w-4 text-ink-muted' />
                             {t('chat.input.menu.uploadImages')}
                           </button>
                           <button
                             type='button'
                             onClick={() => documentInputRef.current?.click()}
-                            className='flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-start text-[13px] text-gray-700 hover:bg-gray-100 dark:text-dark-800 dark:hover:bg-dark-200'
+                            className='flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-start text-[12.5px] text-ink hover:bg-interactive-hover'
                           >
-                            <FileText className='h-4 w-4 text-gray-500 dark:text-dark-600' />
+                            <FileText className='h-4 w-4 text-ink-muted' />
                             {t('chat.input.menu.attachDocument')}
                           </button>
                           <button
                             type='button'
                             onClick={() => setWebpageUrl('')}
-                            className='flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-start text-[13px] text-gray-700 hover:bg-gray-100 dark:text-dark-800 dark:hover:bg-dark-200'
+                            className='flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-start text-[12.5px] text-ink hover:bg-interactive-hover'
                           >
-                            <Globe className='h-4 w-4 text-gray-500 dark:text-dark-600' />
+                            <Globe className='h-4 w-4 text-ink-muted' />
                             {t('chat.input.menu.attachWebpage')}
                           </button>
                           <button
                             type='button'
                             onClick={() => setKnowledgeMenuOpen(true)}
-                            className='flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-start text-[13px] text-gray-700 hover:bg-gray-100 dark:text-dark-800 dark:hover:bg-dark-200'
+                            className='flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-start text-[12.5px] text-ink hover:bg-interactive-hover'
                           >
                             <span className='flex items-center gap-2.5'>
-                              <BookOpen className='h-4 w-4 text-gray-500 dark:text-dark-600' />
+                              <BookOpen className='h-4 w-4 text-ink-muted' />
                               {t('chat.input.menu.attachKnowledge')}
                             </span>
                             {attachedCollectionIds.length > 0 && (
-                              <span className='rounded-full bg-primary-50 px-1.5 text-[10px] font-medium tabular-nums text-primary-600 dark:bg-primary-900/20 dark:text-primary-400'>
+                              <span className='text-[10.5px] font-medium tabular-nums text-primary-600 dark:text-primary-400'>
                                 {attachedCollectionIds.length}
                               </span>
                             )}
                           </button>
-                          <button
-                            type='button'
-                            onClick={() => {
-                              setShowAdvanced(true);
-                              closeAttachMenu();
-                            }}
-                            className='flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-start text-[13px] text-gray-700 hover:bg-gray-100 dark:text-dark-800 dark:hover:bg-dark-200'
-                          >
-                            <Braces className='h-4 w-4 text-gray-500 dark:text-dark-600' />
-                            {t('chat.input.menu.structuredOutput')}
-                          </button>
-
-                          {/* Less-used controls live here; an active one
-                              also shows in the toolbar. */}
-                          {webSearchOffered && (
+                          {!isDecisionModel && (
                             <button
                               type='button'
                               onClick={() => {
-                                setWebSearchActive(active => !active);
+                                setShowStructuredOutput(true);
                                 closeAttachMenu();
                               }}
-                              className={cn(
-                                'flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-start text-[13px] text-gray-700 hover:bg-gray-100 dark:text-dark-800 dark:hover:bg-dark-200',
-                                webSearchActive &&
-                                  'text-primary-600 dark:text-primary-400'
-                              )}
-                              aria-pressed={webSearchActive}
+                              className='flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-start text-[12.5px] text-ink hover:bg-interactive-hover'
                             >
-                              <span className='flex items-center gap-2.5'>
-                                <Globe className='h-4 w-4 text-gray-500 dark:text-dark-600' />
-                                {webSearchActive
-                                  ? t('chat.input.webSearchOn')
-                                  : t('chat.input.webSearchOff')}
-                              </span>
-                              {webSearchActive && (
-                                <Check className='h-3.5 w-3.5 shrink-0' />
-                              )}
+                              <Braces className='h-4 w-4 text-ink-muted' />
+                              {t('chat.input.menu.structuredOutput')}
                             </button>
                           )}
                           {compareAvailable && (
@@ -1324,14 +1372,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                                 closeAttachMenu();
                               }}
                               data-testid='composer-menu-compare'
-                              className='flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-start text-[13px] text-gray-700 hover:bg-gray-100 dark:text-dark-800 dark:hover:bg-dark-200'
+                              className='flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-start text-[12.5px] text-ink hover:bg-interactive-hover'
                             >
                               <span className='flex items-center gap-2.5'>
-                                <Columns2 className='h-4 w-4 text-gray-500 dark:text-dark-600' />
+                                <Columns2 className='h-4 w-4 text-ink-muted' />
                                 {t('chat.compare.title')}
                               </span>
                               {compareKeys.length > 0 && (
-                                <span className='rounded-full bg-primary-50 px-1.5 text-[10px] font-medium tabular-nums text-primary-600 dark:bg-primary-900/20 dark:text-primary-400'>
+                                <span className='text-[10.5px] font-medium tabular-nums text-primary-600 dark:text-primary-400'>
                                   +{compareKeys.length}
                                 </span>
                               )}
@@ -1345,9 +1393,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                                 onOpenVoiceMode();
                                 closeAttachMenu();
                               }}
-                              className='flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-start text-[13px] text-gray-700 hover:bg-gray-100 dark:text-dark-800 dark:hover:bg-dark-200'
+                              className='flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-start text-[12.5px] text-ink hover:bg-interactive-hover'
                             >
-                              <AudioLines className='h-4 w-4 text-gray-500 dark:text-dark-600' />
+                              <AudioLines className='h-4 w-4 text-ink-muted' />
                               {t('voiceMode.open')}
                             </button>
                           )}
@@ -1357,6 +1405,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   )}
 
                   <input
+                    ref={imageInputRef}
+                    type='file'
+                    accept={SUPPORTED_IMAGE_MIME_TYPES.join(',')}
+                    multiple
+                    className='hidden'
+                    onChange={event => void handleImageFilesSelected(event)}
+                  />
+                  <input
                     ref={documentInputRef}
                     type='file'
                     accept={UPLOAD_ACCEPT_ATTRIBUTE}
@@ -1365,336 +1421,133 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   />
                 </div>
 
-                {/* Integrated Controls Row — icons grouped on the left in the
-                  same order as the new-chat composer; model + send stay right. */}
-                <div className='flex min-w-0 flex-1 flex-wrap items-center gap-1 sm:gap-1.5'>
-                  {/* Thinking level */}
-                  {thinkingAvailable && (
-                    <ThinkingSelector
-                      value={activeThinking}
-                      inheritedValue={inheritedThinking}
-                      onChange={think => void applyThinking(think)}
+                {/* Quiet active compare picker when opened from Attach menu */}
+                {compareAvailable &&
+                  (compareMenuOpen || compareKeys.length > 0) && (
+                    <ComposerCompareMenu
+                      models={models}
+                      currentModelKey={compareCurrentKey}
+                      selectedKeys={compareKeys}
+                      onChange={setCompareKeys}
+                      open={compareMenuOpen}
+                      onOpenChange={setCompareMenuOpen}
+                      disabled={disabled}
                     />
                   )}
 
-                  {/* Web search, shown here only while it is on so one
-                    click turns it off; it is switched on from the + menu. */}
-                  {webSearchOffered && webSearchActive && (
-                    <Button
-                      type='button'
-                      variant='ghost'
-                      size='sm'
-                      onClick={() => setWebSearchActive(active => !active)}
-                      className={cn(
-                        'h-9 w-9 p-0 rounded-full shrink-0 flex items-center justify-center',
-                        'text-ink-muted hover:bg-interactive-hover hover:text-ink',
-                        'transition-colors duration-150 touch-manipulation',
-                        webSearchActive &&
-                          'bg-primary-50 text-primary-600 dark:bg-primary-900/25 dark:text-primary-400'
-                      )}
-                      title={webSearchLabel}
-                      aria-label={webSearchLabel}
-                      aria-pressed={webSearchActive}
-                    >
-                      <Globe className='h-4 w-4' />
-                    </Button>
-                  )}
-
-                  {/* Native tool-call picker */}
-                  {!isPrivateSession && !isDecisionModel && (
-                    <ComposerToolsMenu
-                      value={composerTools}
-                      onChange={setComposerTools}
-                    />
-                  )}
-
-                  {/* Custom Agent launcher bound to active chat session */}
-                  {!isPrivateSession && !isDecisionModel && (
-                    <ChatAgentLauncher
-                      sessionId={currentSession?.id}
-                      defaultPrompt={message}
-                      onCompleted={() => {
-                        setMessage('');
-                        void useChatStore.getState().loadSessions();
-                      }}
-                    />
-                  )}
-
-                  {/* Project Workspace toggle and drawer shortcut */}
-                  {!isPrivateSession &&
-                    !isDecisionModel &&
-                    onToggleWorkspace && (
-                      <div className='flex items-center gap-0.5'>
-                        <Button
-                          type='button'
-                          variant='ghost'
-                          size='sm'
-                          data-testid='composer-workspace-toggle'
-                          onClick={onToggleWorkspace}
-                          aria-pressed={workspaceEnabled}
-                          title={
-                            workspaceEnabled
-                              ? t('chat.workspace.toggleOn')
-                              : t('chat.workspace.toggleOff')
-                          }
-                          aria-label={
-                            workspaceEnabled
-                              ? t('chat.workspace.toggleOn')
-                              : t('chat.workspace.toggleOff')
-                          }
-                          className={cn(
-                            'h-8 shrink-0 gap-1 rounded-full px-2 text-[11px] font-medium transition-colors',
-                            workspaceEnabled
-                              ? 'bg-primary-50 text-primary-600 dark:bg-primary-900/25 dark:text-primary-400'
-                              : 'text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-dark-600 dark:hover:bg-dark-200 dark:hover:text-gray-100'
-                          )}
-                        >
-                          <FolderCode className='h-3.5 w-3.5 shrink-0' />
-                          <span className='hidden sm:inline'>
-                            {t('chat.workspace.shortLabel')}
-                          </span>
-                        </Button>
-                        {(workspaceEnabled ||
-                          Boolean(currentSession?.settings?.workTaskId)) &&
-                          onOpenWorkspaceDrawer && (
-                            <Button
-                              type='button'
-                              variant='ghost'
-                              size='sm'
-                              data-testid='composer-workspace-drawer-btn'
-                              onClick={onOpenWorkspaceDrawer}
-                              aria-pressed={workspaceOpen}
-                              title={t('chat.workspace.openDrawer')}
-                              aria-label={t('chat.workspace.openDrawer')}
-                              className={cn(
-                                'h-8 w-8 shrink-0 rounded-full p-0 transition-colors',
-                                workspaceOpen
-                                  ? 'bg-primary-50 text-primary-600 dark:bg-primary-900/25 dark:text-primary-400'
-                                  : 'text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-dark-600 dark:hover:bg-dark-200 dark:hover:text-gray-100'
-                              )}
-                            >
-                              <PanelRight className='h-3.5 w-3.5' />
-                            </Button>
-                          )}
-                      </div>
+                {/* Quiet dictation / voice triggers if supported */}
+                {speechSupported && (
+                  <button
+                    type='button'
+                    onClick={() => void dictation.toggle()}
+                    className={cn(
+                      'flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-interactive-hover hover:text-ink',
+                      (speechStarting || listening || transcribing) &&
+                        'bg-red-500/15 text-red-500 animate-pulse'
                     )}
-
-                  {/* Compact execution mode selector: Direct / Auto / Decision / Fusion */}
-                  {!isDecisionModel && (
-                    <select
-                      aria-label={t('chat.modes.label')}
-                      data-testid='composer-execution-mode'
-                      value={executionMode}
-                      onChange={e =>
-                        setExecutionMode(
-                          e.target.value as ComposerExecutionMode
-                        )
-                      }
-                      className='h-8 rounded-full border border-black/[0.07] bg-surface/80 px-2.5 text-[11px] font-medium text-ink focus-visible:outline-2 focus-visible:outline-primary-500 dark:border-white/10 dark:bg-dark-200/80'
-                    >
-                      <option value='direct'>{t('chat.modes.direct')}</option>
-                      <option value='auto'>{t('chat.modes.auto')}</option>
-                      {!isPrivateSession && (
-                        <>
-                          <option value='decision'>
-                            {t('chat.modes.decision')}
-                          </option>
-                          <option value='fusion'>
-                            {t('chat.modes.fusion')}
-                          </option>
-                        </>
-                      )}
-                    </select>
-                  )}
-
-                  {/* Opt-in Multi-Model Fusion modal trigger */}
-                  {!isPrivateSession && !isDecisionModel && (
-                    <Button
-                      type='button'
-                      variant='ghost'
-                      size='sm'
-                      data-testid='open-fusion-button'
-                      title={t(
-                        'chat.fusion.title',
-                        'Multi-Model Fusion (opt-in)'
-                      )}
-                      aria-label={t(
-                        'chat.fusion.title',
-                        'Multi-Model Fusion (opt-in)'
-                      )}
-                      onClick={() => setFusionOpen(true)}
-                      className='h-8 w-8 shrink-0 rounded-full p-0 text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-dark-600 dark:hover:bg-dark-200 dark:hover:text-gray-100'
-                    >
-                      <Layers className='h-4 w-4' />
-                    </Button>
-                  )}
-
-                  {/* Multi-model comparison, opened from the + menu */}
-                  {compareAvailable &&
-                    (compareMenuOpen || compareKeys.length > 0) && (
-                      <ComposerCompareMenu
-                        models={models}
-                        currentModelKey={compareCurrentKey}
-                        selectedKeys={compareKeys}
-                        onChange={setCompareKeys}
-                        open={compareMenuOpen}
-                        onOpenChange={setCompareMenuOpen}
-                        disabled={disabled}
-                      />
+                    title={micLabel}
+                    aria-label={micLabel}
+                    aria-pressed={speechStarting || listening || transcribing}
+                  >
+                    {speechStarting ? (
+                      <Loader2 className='h-3.5 w-3.5 animate-spin' />
+                    ) : transcribing || listening ? (
+                      <Square className='h-3.5 w-3.5' />
+                    ) : (
+                      <Mic className='h-3.5 w-3.5' />
                     )}
+                  </button>
+                )}
 
-                  {/* Voice input. Selecting a provider makes the audio transfer
-                    explicit before the user starts recording. */}
-                  {providerSpeechSources.length > 0 && !compact && (
-                    <select
-                      value={dictation.activeSourceKey}
-                      onChange={event =>
-                        dictation.setSourceKey(event.target.value)
-                      }
-                      disabled={speechStarting || listening || transcribing}
-                      aria-label={t('chat.input.transcriptionSource')}
-                      title={
-                        providerSttModel
-                          ? t('chat.input.providerTranscriptionDisclosure', {
-                              provider: providerSttModel.plugin,
-                            })
-                          : t('chat.input.transcriptionSource')
-                      }
-                      className='h-8 max-w-32 rounded-lg border border-black/8 bg-transparent px-1.5 text-[11px] text-gray-500 outline-hidden focus:border-primary-500 focus:ring-2 focus:ring-primary-500/30 dark:border-white/9 dark:text-dark-600'
-                    >
-                      {dictation.sources.map(source =>
-                        source.kind === 'browser' ? (
-                          <option key={source.key} value={source.key}>
-                            {t('chat.input.browserSpeech')}
-                          </option>
-                        ) : (
-                          <option key={source.key} value={source.key}>
-                            {source.model?.plugin} · {source.model?.model}
-                          </option>
-                        )
-                      )}
-                    </select>
-                  )}
-                  {speechSupported && (
-                    <Button
-                      type='button'
-                      variant='ghost'
-                      size='sm'
-                      onClick={() => void dictation.toggle()}
-                      className={cn(
-                        'h-9 w-9 p-0 rounded-full shrink-0 flex items-center justify-center',
-                        'text-ink-muted hover:bg-interactive-hover hover:text-ink',
-                        'transition-colors duration-150 touch-manipulation',
-                        (speechStarting || listening || transcribing) &&
-                          'bg-red-50 text-red-500 animate-pulse dark:bg-red-900/20 dark:text-red-400'
-                      )}
-                      title={micLabel}
-                      aria-label={micLabel}
-                      aria-pressed={speechStarting || listening || transcribing}
-                    >
-                      {speechStarting ? (
-                        <Loader2 className='h-4 w-4 animate-spin' />
-                      ) : transcribing || listening ? (
-                        // A stop glyph, so the state is not carried by the
-                        // red tint and pulse alone.
-                        <Square className='h-4 w-4' />
-                      ) : (
-                        <Mic className='h-4 w-4' />
-                      )}
-                    </Button>
-                  )}
-                  {speechSupported && onOpenVoiceMode && !compact && (
-                    <Button
-                      type='button'
-                      variant='ghost'
-                      size='sm'
-                      onClick={() => {
-                        // Prime audio playback inside this gesture so the
-                        // spoken replies are not blocked by autoplay policy.
-                        void unlockTTSAudioPlayback();
-                        onOpenVoiceMode();
-                      }}
-                      className={cn(
-                        'h-9 w-9 p-0 rounded-full shrink-0 flex items-center justify-center',
-                        'text-ink-muted hover:bg-interactive-hover hover:text-ink',
-                        'transition-colors duration-150 touch-manipulation'
-                      )}
-                      title={t('voiceMode.open')}
-                      aria-label={t('voiceMode.open')}
-                      data-testid='voice-mode-open'
-                    >
-                      <AudioLines className='h-4 w-4' />
-                    </Button>
-                  )}
+                {currentSession && !compact && (
+                  <ContextMeter
+                    usage={contextUsage}
+                    trainedBudget={
+                      activeModelDefaults?.contextCapped
+                        ? activeModelDefaults.trainedContextLength
+                        : undefined
+                    }
+                  />
+                )}
 
-                  {currentSession && (
-                    <ContextMeter
-                      usage={contextUsage}
-                      trainedBudget={
-                        activeModelDefaults?.contextCapped
-                          ? activeModelDefaults.trainedContextLength
-                          : undefined
-                      }
-                    />
-                  )}
+                <div className='min-w-0 flex-1' />
 
-                  <div className='min-w-0 flex-1' />
+                {/* [Mode & Model] (immediately before Capabilities & Send) */}
+                {currentSession && (
+                  <UnifiedModeModelSelector
+                    executionMode={executionMode}
+                    onExecutionModeChange={setExecutionMode}
+                    models={selectorModels}
+                    selectedModelKey={sessionModelKey}
+                    onSelectModelKey={key => void handleSelectModelKey(key)}
+                    decisionConfig={decisionConfig}
+                    onDecisionConfigChange={handleDecisionConfigChange}
+                    fusionConfig={fusionConfig}
+                    onFusionConfigChange={handleFusionConfigChange}
+                    initialPrompt={message}
+                    onUseFusionSynthesis={text => setMessage(text)}
+                    isPrivateSession={isPrivateSession}
+                    isDecisionModel={isDecisionModel}
+                    disabled={disabled}
+                  />
+                )}
 
-                  {/* Model Selector - Accessible on both mobile and desktop */}
-                  {currentSession && selectorModels.length > 0 && (
-                    <div className='min-w-0 max-w-[148px] shrink sm:max-w-[230px]'>
-                      <ModelSelector
-                        models={selectorModels}
-                        selectedModel={sessionModelKey}
-                        onModelChange={handleModelOrPersonaChange}
-                        getModelValue={chatModelOptionKey}
-                        currentPersona={currentPersona}
-                        className='w-full min-w-0 sm:min-w-[150px]'
-                        compact
-                        showImageGen={showImageGeneration}
-                      />
-                    </div>
-                  )}
+                {/* [Capabilities] */}
+                <CapabilitiesPopover
+                  thinkingAvailable={thinkingAvailable}
+                  thinkingValue={activeThinking}
+                  inheritedThinking={inheritedThinking}
+                  onThinkingChange={think => void applyThinking(think)}
+                  executionBehavior={executionBehavior}
+                  onExecutionBehaviorChange={handleExecutionBehaviorChange}
+                  webSearchAvailable={webSearchOffered}
+                  webSearchActive={webSearchActive}
+                  onWebSearchChange={setWebSearchActive}
+                  isPrivateSession={isPrivateSession}
+                  isDecisionModel={isDecisionModel}
+                  composerTools={composerTools}
+                  onComposerToolsChange={setComposerTools}
+                  sessionId={currentSession?.id}
+                  defaultPrompt={message}
+                  onAgentCompleted={() => {
+                    setMessage('');
+                    void useChatStore.getState().loadSessions();
+                  }}
+                  disabled={disabled}
+                />
 
-                  {/* Send/Stop Button - Integrated Right */}
-                  {isGenerating || supervisorBusy ? (
-                    <Button
-                      type='button'
-                      variant='ghost'
-                      size='sm'
-                      onClick={handleStopGeneration}
-                      className={cn(
-                        'h-9 w-9 p-0 rounded-full shrink-0 flex items-center justify-center',
-                        'bg-red-50 dark:bg-red-900/20',
-                        'text-red-500 dark:text-red-400',
-                        'hover:bg-red-100 dark:hover:bg-red-900/30',
-                        'transition-colors duration-150 touch-manipulation'
-                      )}
-                      title={t('chat.input.stopGeneration')}
-                      aria-label={t('chat.input.stopGeneration')}
-                    >
-                      <Square className='h-4 w-4' />
-                    </Button>
-                  ) : (
-                    <Button
-                      type='submit'
-                      variant='primary'
-                      size='sm'
-                      disabled={
-                        !message.trim() ||
-                        disabled ||
-                        (executionMode === 'direct' &&
-                          !sessionModelAvailable) ||
-                        (executionMode === 'auto' && models.length === 0)
-                      }
-                      className={composerSendButtonClass}
-                      title={t('chat.input.sendMessage')}
-                      aria-label={t('chat.input.sendMessage')}
-                    >
-                      <ArrowUp className='h-4 w-4' />
-                    </Button>
-                  )}
-                </div>
+                {/* [Send / Stop] */}
+                {isGenerating || supervisorBusy ? (
+                  <Button
+                    type='button'
+                    variant='ghost'
+                    size='sm'
+                    onClick={onStopGeneration}
+                    className='flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-red-500/15 p-0 text-red-600 hover:bg-red-500/25 dark:text-red-400'
+                    title={t('chat.input.stopGeneration')}
+                    aria-label={t('chat.input.stopGeneration')}
+                  >
+                    <Square className='h-3.5 w-3.5' />
+                  </Button>
+                ) : (
+                  <Button
+                    type='submit'
+                    variant='primary'
+                    size='sm'
+                    data-testid='composer-send-button'
+                    disabled={
+                      !message.trim() ||
+                      disabled ||
+                      (executionMode === 'direct' && !sessionModelAvailable) ||
+                      (executionMode === 'auto' && models.length === 0)
+                    }
+                    className={composerSendButtonClass}
+                    title={t('chat.input.sendMessage')}
+                    aria-label={t('chat.input.sendMessage')}
+                  >
+                    <ArrowUp className='h-4 w-4' />
+                  </Button>
+                )}
               </div>
             </div>
           </form>
@@ -1710,22 +1563,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             </p>
           )}
 
-          {/* Mobile-only Model Selector */}
-          {currentSession && selectorModels.length > 0 && (
-            <div className='mt-3 sm:hidden'>
-              <ModelSelector
-                models={selectorModels}
-                selectedModel={sessionModelKey}
-                onModelChange={handleModelOrPersonaChange}
-                getModelValue={chatModelOptionKey}
-                currentPersona={currentPersona}
-                className='w-full'
-                compact
-                showImageGen={showImageGeneration}
-              />
-            </div>
-          )}
-
           <div className='mt-1.5 flex min-h-4 items-center justify-center gap-2 text-[10px] text-ink-subtle'>
             <DocumentIndicator sessionId={currentSession?.id} />
             <div className='text-center leading-relaxed'>
@@ -1736,10 +1573,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               </span>
               {hasAdvancedFeatures && (
                 <span className='ms-2 text-primary-600 dark:text-primary-400'>
-                  •{' '}
+                  ·{' '}
                   {images.length > 0 &&
                     t('chat.footer.images', { count: images.length })}
-                  {images.length > 0 && format && ' • '}
+                  {images.length > 0 && format && ' · '}
                   {format && t('chat.footer.structuredOutput')}
                 </span>
               )}
@@ -1747,15 +1584,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           </div>
         </div>
       </div>
-
-      {fusionOpen && (
-        <FusionPanel
-          open={fusionOpen}
-          initialPrompt={message}
-          onClose={() => setFusionOpen(false)}
-          onUseSynthesis={text => setMessage(text)}
-        />
-      )}
     </div>
   );
 };

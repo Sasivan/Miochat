@@ -24,8 +24,6 @@ import { useChatStore } from '@/store/chatStore';
 import { useAppStore } from '@/store/appStore';
 import { usePluginStore } from '@/store/pluginStore';
 import { useWorkStore } from '@/store/workStore';
-import { ollamaApi } from '@/utils/api';
-import { isDemoMode } from '@/utils/demoMode';
 import { createLogger } from '@/utils/logger';
 import { clearAllWorkDrafts } from '@/utils/workDrafts';
 import { session } from '@/utils/api/session';
@@ -131,21 +129,7 @@ export const useAuthStore = create<AuthState>()(
               );
             }
 
-            // Ollama is optional when the user has a configured plugin model.
-            // Its health check must not block the rest of post-login loading.
-            try {
-              const healthResponse = await ollamaApi.checkHealth();
-              if (!healthResponse.success && !isDemoMode()) {
-                logger.warn('Ollama service not available after login');
-              }
-            } catch (healthError) {
-              logger.warn(
-                'Ollama health check failed after login; continuing provider initialization:',
-                healthError
-              );
-            }
-
-            // Load the new user's data
+            // Load the new user's data (deduplicated inside store actions)
             const currentAppStore = useAppStore.getState();
             await Promise.all([
               chatStore.loadModels(),

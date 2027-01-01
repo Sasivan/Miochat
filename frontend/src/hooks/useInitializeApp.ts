@@ -37,11 +37,14 @@ export const useInitializeApp = () => {
   const { t } = useTranslation();
   const initialized = useRef(false);
   const initializing = useRef(false);
+  const lastPluginsSigRef = useRef<string | null>(null);
   const {
     loadSessions,
     loadModels,
     loadPreferences: loadChatPreferences,
     setSelectedModel,
+    setBackendStatus,
+    setOllamaStatus,
     models,
     ollamaConnected,
   } = useChatStore();
@@ -74,34 +77,86 @@ export const useInitializeApp = () => {
           return;
         }
 
+        // Check backend liveness first so an unreachable backend is never
+        // misreported as an offline Ollama daemon.
+        let backendReachable = true;
+        try {
+          const live = await ollamaApi.checkBackendLive();
+          backendReachable = live.success !== false;
+          setBackendStatus(backendReachable ? 'connected' : 'unreachable');
+        } catch (liveErr) {
+          const code = (liveErr as { code?: string })?.code;
+          if (code === 'ERR_NETWORK' || code === 'ECONNABORTED') {
+            backendReachable = false;
+            setBackendStatus('unreachable');
+          }
+        }
+
+        if (!backendReachable && !isDemoMode()) {
+          toast.error(t('appInitialization.backendConnectionFailed'), {
+            id: 'backend-connection-error',
+          });
+          return;
+        }
+
         // Ollama and configured plugins are independent model providers. An
         // unavailable Ollama daemon must not prevent the rest of the app (or
-        // plugin-backed Work models) from initializing.
+        // plugin-backed models) from initializing or spam duplicate alerts.
         try {
           const healthResponse = await ollamaApi.checkHealth();
-          if (!healthResponse.success && !isDemoMode()) {
-            toast.error(t('appInitialization.ollamaUnavailable'));
+          if (healthResponse.success) {
+            setOllamaStatus(
+              healthResponse.data?.status === 'disabled'
+                ? 'disabled'
+                : 'connected',
+              null
+            );
+          } else {
+            setOllamaStatus(
+              'offline',
+              healthResponse.error || t('appInitialization.ollamaOfflineShort')
+            );
           }
         } catch (healthError) {
+          const code = (healthError as { code?: string })?.code;
+          if (code === 'ERR_NETWORK' || code === 'ECONNABORTED') {
+            setBackendStatus('unreachable');
+            setOllamaStatus(
+              'error',
+              t('appInitialization.backendConnectionFailed')
+            );
+          } else {
+            setOllamaStatus(
+              'offline',
+              t('appInitialization.ollamaOfflineShort')
+            );
+          }
           logger.warn(
             'Ollama health check failed; continuing provider initialization:',
             healthError
           );
-          if (!isDemoMode()) {
-            toast.error(t('appInitialization.ollamaUnavailable'));
-          }
         }
 
         // Load preferences first, then models, sessions, and plugins
         await Promise.all([loadAppPreferences(), loadChatPreferences()]);
         await Promise.all([loadModels(), loadSessions(), loadPlugins()]);
 
+        // Record the initial plugin signature so the plugins effect does not
+        // immediately trigger a duplicate loadModels() burst on startup.
+        lastPluginsSigRef.current = usePluginStore
+          .getState()
+          .plugins.map(p => `${p.id}:${p.active ? 1 : 0}`)
+          .sort()
+          .join('|');
+
         initialized.current = true;
         logger.debug('Libre WebUI initialized successfully');
       } catch (_error) {
         if (!isDemoMode()) {
           logger.error('Failed to initialize app:', _error);
-          toast.error(t('appInitialization.backendConnectionFailed'));
+          toast.error(t('appInitialization.backendConnectionFailed'), {
+            id: 'backend-connection-error',
+          });
         } else {
           // In demo mode, proceed to load models and sessions anyway, no error log
           await Promise.all([loadAppPreferences(), loadChatPreferences()]);
@@ -121,6 +176,8 @@ export const useInitializeApp = () => {
     loadModels,
     loadSessions,
     loadPlugins,
+    setBackendStatus,
+    setOllamaStatus,
     t,
   ]);
 
@@ -179,9 +236,15 @@ export const useInitializeApp = () => {
     }
   }, [models, setSelectedModel]);
 
-  // Reload models when active plugins change
+  // Reload models only when active plugin membership actually changes
   useEffect(() => {
     if (!initialized.current) return;
+    const sig = plugins
+      .map(p => `${p.id}:${p.active ? 1 : 0}`)
+      .sort()
+      .join('|');
+    if (lastPluginsSigRef.current === sig) return;
+    lastPluginsSigRef.current = sig;
     logger.debug('Plugin availability changed, reloading models...');
     void loadModels();
   }, [plugins, loadModels]);
@@ -230,8 +293,12 @@ export const useInitializeApp = () => {
     const auth = useAuthStore.getState();
     if (auth.requiresAuth() && !auth.isAuthenticated) return;
 
+    let lastPoll = 0;
     const reload = () => {
       if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastPoll < 15_000) return;
+      lastPoll = now;
       logger.debug('Provider offline at startup, re-checking availability...');
       void loadModels({ quiet: true });
     };
@@ -239,7 +306,7 @@ export const useInitializeApp = () => {
     const hasProviderModels = models.some(model => !model.isPersona);
     const timer = hasProviderModels
       ? undefined
-      : window.setInterval(reload, 10_000);
+      : window.setInterval(reload, 30_000);
     window.addEventListener('focus', reload);
     return () => {
       if (timer !== undefined) window.clearInterval(timer);

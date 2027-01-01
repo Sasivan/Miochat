@@ -26,21 +26,24 @@ import { useParams, useNavigate, useLocation } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowUp,
-  Plus,
-  Paperclip,
-  Minus,
+  Code2,
   FolderCode,
   Ghost,
   GitFork,
   Globe,
-  Layers,
+  ImageIcon,
+  MessageSquare,
+  Paperclip,
   SlidersHorizontal,
 } from 'lucide-react';
 import { ChatMessages } from '@/components/ChatMessages';
-import { ChatInput, type ComposerExecutionMode } from '@/components/ChatInput';
+import {
+  ChatInput,
+  type ComposerExecutionMeta,
+  type ComposerExecutionMode,
+} from '@/components/ChatInput';
 import { VoiceModeOverlay } from '@/components/VoiceModeOverlay';
 import { ChatControlsPanel } from '@/components/ChatControlsPanel';
-import { FusionPanel } from '@/components/chat/FusionPanel';
 import { ChatProgressStatus } from '@/components/chat/ChatProgressStatus';
 import { ChatWorkspaceDrawer } from '@/components/chat/ChatWorkspaceDrawer';
 import { fusionApi, type SupervisorExecutionView } from '@/utils/api/fusionApi';
@@ -51,8 +54,28 @@ import {
   ComposerSuggestions,
   type ComposerSuggestionsHandle,
 } from '@/components/composer/ComposerSuggestions';
-import { ComposerToolsMenu } from '@/components/composer/ComposerToolsMenu';
+import { ComposerAttachments } from '@/components/composer/ComposerAttachments';
 import {
+  MAX_COMPOSER_IMAGES,
+  SUPPORTED_IMAGE_MIME_TYPES,
+  collectFilesFromClipboard,
+  collectFilesFromDrop,
+  ensureAttachmentItems,
+  processAttachmentFiles,
+  type AttachmentValidationError,
+  type ComposerAttachmentItem,
+} from '@/components/composer/composerAttachments';
+import {
+  CapabilitiesPopover,
+  type ExecutionBehavior,
+} from '@/components/composer/CapabilitiesPopover';
+import {
+  UnifiedModeModelSelector,
+  type DecisionConfig,
+  type FusionConfig,
+} from '@/components/composer/UnifiedModeModelSelector';
+import {
+  composerDragOverClass,
   composerSendButtonClass,
   composerSurfaceClass,
 } from '@/components/composer/composerStyles';
@@ -62,10 +85,7 @@ import {
   type ComposerToolsValue,
 } from '@/components/composer/composerTools';
 import { LogoMark } from '@/components/LogoMark';
-import { ModelSelector } from '@/components/ModelSelector';
-import { ThinkingSelector } from '@/components/ThinkingSelector';
 import { Button } from '@/components/ui';
-import { ImageUpload } from '@/components/ImageUpload';
 import { useChatStore } from '@/store/chatStore';
 import { assistantDisplayName } from '@/utils/modelPresentation';
 import { UPLOAD_ACCEPT_ATTRIBUTE } from '@/utils/documentUploadTypes';
@@ -75,7 +95,6 @@ import { useChat } from '@/hooks/useChat';
 import {
   chatApi,
   documentsApi,
-  imageGenApi,
   ollamaApi,
   searchApi,
   type ChatWorkspaceSnapshot,
@@ -207,9 +226,6 @@ export const ChatPage: React.FC = () => {
     getCurrentPersona,
   } = useChatStore();
   const { user } = useAuthStore();
-  const imageGenerationEnabled = useAppStore(
-    state => state.preferences.imageGenSettings?.enabled === true
-  );
   const {
     sendMessage,
     stopGeneration,
@@ -241,6 +257,8 @@ export const ChatPage: React.FC = () => {
     mode: 'decision' | 'fusion';
     allowExternalMedia: boolean;
     workspaceEnabled?: boolean;
+    decisionConfig?: DecisionConfig;
+    fusionConfig?: FusionConfig;
   } | null>(null);
   const handleSendMessageRef = useRef<
     | ((
@@ -255,11 +273,7 @@ export const ChatPage: React.FC = () => {
           providerType?: string | null;
           providerId?: string | null;
         }>,
-        executionMeta?: {
-          mode: ComposerExecutionMode;
-          allowExternalMedia: boolean;
-          workspaceEnabled?: boolean;
-        },
+        executionMeta?: ComposerExecutionMeta,
         retryContext?: {
           userMessageId: string;
         }
@@ -317,7 +331,6 @@ export const ChatPage: React.FC = () => {
     suggestions: string[];
   } | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
-  const [welcomeFusionOpen, setWelcomeFusionOpen] = useState(false);
   const [workspaceSnapshot, setWorkspaceSnapshot] =
     useState<ChatWorkspaceSnapshot | null>(null);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
@@ -393,8 +406,19 @@ export const ChatPage: React.FC = () => {
   // Welcome screen state
   const [welcomeMessage, setWelcomeMessage] = useState('');
   const [welcomeImages, setWelcomeImages] = useState<string[]>([]);
+  const [welcomeAttachmentMeta, setWelcomeAttachmentMeta] = useState<
+    ComposerAttachmentItem[]
+  >([]);
+  const [welcomeDragOver, setWelcomeDragOver] = useState(false);
   const [welcomeExecutionMode, setWelcomeExecutionMode] =
-    useState<ComposerExecutionMode>('direct');
+    useState<ComposerExecutionMode>('auto');
+  const [welcomeExecutionBehavior, setWelcomeExecutionBehavior] =
+    useState<ExecutionBehavior>('ask');
+  const [welcomeDecisionConfig, setWelcomeDecisionConfig] =
+    useState<DecisionConfig>({});
+  const [welcomeFusionConfig, setWelcomeFusionConfig] = useState<FusionConfig>(
+    {}
+  );
   const [welcomeAllowExternalMedia, setWelcomeAllowExternalMedia] =
     useState(false);
   // Web search from the very first message: same permission-driven toggle
@@ -407,6 +431,7 @@ export const ChatPage: React.FC = () => {
   const [welcomeUploadingDocument, setWelcomeUploadingDocument] =
     useState(false);
   const welcomeDocumentInputRef = useRef<HTMLInputElement>(null);
+  const welcomeImageInputRef = useRef<HTMLInputElement>(null);
 
   // Thinking from the very first message. The choice is kept as a draft and
   // carried onto the session that the first message creates, so the chat opens
@@ -503,14 +528,29 @@ export const ChatPage: React.FC = () => {
     });
   };
 
-  // Documents attached before the first message are user-scoped; retrieval
-  // picks them up for the session created on send.
-  const handleWelcomeDocumentSelected = async (
-    event: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
+  const showWelcomeAttachmentErrors = (errors: AttachmentValidationError[]) => {
+    for (const err of errors) {
+      if (err.code === 'max_count') {
+        toast.error(
+          t('chat.composer.attachmentMaxCount', { count: err.maxCount ?? 10 })
+        );
+      } else if (err.code === 'too_large') {
+        toast.error(
+          t('chat.composer.attachmentTooLarge', { name: err.fileName })
+        );
+      } else if (err.code === 'unsupported_type') {
+        toast.error(
+          t('chat.composer.attachmentUnsupported', { name: err.fileName })
+        );
+      } else {
+        toast.error(
+          t('chat.composer.attachmentReadFailed', { name: err.fileName })
+        );
+      }
+    }
+  };
+
+  const uploadWelcomeDocument = async (file: File) => {
     setWelcomeUploadingDocument(true);
     try {
       const response = await documentsApi.uploadDocument(file);
@@ -528,6 +568,55 @@ export const ChatPage: React.FC = () => {
     }
   };
 
+  const ingestWelcomeFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    const result = await processAttachmentFiles(files, {
+      currentCount: welcomeImages.length,
+      maxImages: MAX_COMPOSER_IMAGES,
+    });
+    if (result.items.length > 0) {
+      setWelcomeImages(prev => [
+        ...prev,
+        ...result.items.map(item => item.dataUrl),
+      ]);
+      setWelcomeAttachmentMeta(prev => [...prev, ...result.items]);
+    }
+    for (const docFile of result.documentFiles) {
+      void uploadWelcomeDocument(docFile);
+    }
+    if (result.errors.length > 0) {
+      showWelcomeAttachmentErrors(result.errors);
+    }
+  };
+
+  const handleWelcomeImageFilesSelected = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const files = event.target.files ? Array.from(event.target.files) : [];
+    event.target.value = '';
+    await ingestWelcomeFiles(files);
+  };
+
+  const handleWelcomePaste = (
+    event: React.ClipboardEvent<HTMLTextAreaElement>
+  ) => {
+    const files = collectFilesFromClipboard(event.clipboardData);
+    if (files.length === 0) return;
+    event.preventDefault();
+    void ingestWelcomeFiles(files);
+  };
+
+  // Documents attached before the first message are user-scoped; retrieval
+  // picks them up for the session created on send.
+  const handleWelcomeDocumentSelected = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    await uploadWelcomeDocument(file);
+  };
+
   useEffect(() => {
     let cancelled = false;
     searchApi
@@ -542,7 +631,6 @@ export const ChatPage: React.FC = () => {
       cancelled = true;
     };
   }, []);
-  const [showWelcomeAdvanced, setShowWelcomeAdvanced] = useState(false);
   const welcomeTextareaRef = useRef<HTMLTextAreaElement>(null);
   const welcomeSuggestionsRef = useRef<ComposerSuggestionsHandle>(null);
 
@@ -562,13 +650,10 @@ export const ChatPage: React.FC = () => {
       );
   }, []);
 
-  // Image generation state
-  const [hasImageGenPlugins, setHasImageGenPlugins] = useState(false);
   const [voiceModeOpen, setVoiceModeOpen] = useState(false);
   const lastAssistantMessage = findLastAssistantMessage(
     currentSession?.messages
   );
-  const showImageGeneration = imageGenerationEnabled && hasImageGenPlugins;
 
   const startPrivateSession = useCallback(
     (notifyWhenUnavailable = true) => {
@@ -616,31 +701,7 @@ export const ChatPage: React.FC = () => {
     startPrivateSession(false);
   }, [currentSession?.isPrivate, incognitoRequested, startPrivateSession]);
 
-  // Check for available image generation plugins
-  useEffect(() => {
-    let cancelled = false;
-
-    const checkImageGenPlugins = async () => {
-      try {
-        const response = await imageGenApi.getPlugins();
-        if (cancelled) return;
-        setHasImageGenPlugins(
-          !!(response.success && response.data && response.data.length > 0)
-        );
-      } catch {
-        if (cancelled) return;
-        setHasImageGenPlugins(false);
-      }
-    };
-
-    if (imageGenerationEnabled) {
-      void checkImageGenPlugins();
-    }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [imageGenerationEnabled]);
+  // Check image gen plugins skipped on welcome (handled inside Models tab when needed)
 
   // Handle URL session parameter
   useEffect(() => {
@@ -878,9 +939,6 @@ export const ChatPage: React.FC = () => {
         const res = await chatApi.setSessionWorkspace(targetId, enabled);
         if (res.success && res.data) {
           syncWorkspaceIntoSessionStore(targetId, res.data);
-          if (enabled) {
-            setWorkspaceDrawerOpen(true);
-          }
         } else {
           toast.error(res.error || t('chat.workspace.toggleFailed'));
         }
@@ -913,10 +971,12 @@ export const ChatPage: React.FC = () => {
             tools?: boolean;
             toolSelection?: { builtinTools?: string[]; serverIds?: string[] };
             executionMode?: ComposerExecutionMode;
+            executionBehavior?: ExecutionBehavior;
+            decisionConfig?: DecisionConfig;
+            fusionConfig?: FusionConfig;
             allowExternalMedia?: boolean;
             workspaceEnabled?: boolean;
           };
-          // Small delay to ensure WebSocket handlers and session state are ready
           setTimeout(() => {
             handleSendMessageRef.current?.(
               pendingMessage.content,
@@ -927,9 +987,12 @@ export const ChatPage: React.FC = () => {
               pendingMessage.toolSelection,
               undefined,
               {
-                mode: pendingMessage.executionMode ?? 'direct',
+                mode: pendingMessage.executionMode ?? 'auto',
                 allowExternalMedia: pendingMessage.allowExternalMedia === true,
                 workspaceEnabled: pendingMessage.workspaceEnabled === true,
+                executionBehavior: pendingMessage.executionBehavior,
+                decisionConfig: pendingMessage.decisionConfig,
+                fusionConfig: pendingMessage.fusionConfig,
               }
             );
           }, 100);
@@ -999,8 +1062,17 @@ export const ChatPage: React.FC = () => {
       content: welcomeMessage.trim(),
       images: welcomeImages.length > 0 ? welcomeImages : undefined,
       executionMode: welcomeExecutionMode,
+      executionBehavior: welcomeExecutionBehavior,
+      decisionConfig: welcomeDecisionConfig,
+      fusionConfig: welcomeFusionConfig,
       allowExternalMedia: welcomeAllowExternalMedia,
-      workspaceEnabled: welcomeWorkspaceEnabled ? true : undefined,
+      workspaceEnabled:
+        welcomeWorkspaceEnabled ||
+        welcomeExecutionBehavior === 'agent' ||
+        (welcomeExecutionMode === 'decision' &&
+          Boolean(welcomeDecisionConfig.useWorkspace))
+          ? true
+          : undefined,
       webSearch:
         !isSupervisorWelcome &&
         welcomeWebSearchAllowed &&
@@ -1010,15 +1082,20 @@ export const ChatPage: React.FC = () => {
           : undefined,
       ...(welcomeIsDecisionModel || isSupervisorWelcome
         ? {}
-        : composerToolsRequest(welcomeTools)),
+        : composerToolsRequest({
+            ...welcomeTools,
+            enabled:
+              welcomeExecutionBehavior === 'agent' ||
+              welcomeExecutionBehavior === 'manual' ||
+              welcomeTools.enabled,
+          })),
     };
     sessionStorage.setItem('pendingMessage', JSON.stringify(pendingMessage));
 
-    // Keep what was typed until the session exists, so a failed create does
-    // not throw the draft away.
     const draft = {
       message: welcomeMessage,
       images: welcomeImages,
+      meta: welcomeAttachmentMeta,
       allowExternalMedia: welcomeAllowExternalMedia,
       executionMode: welcomeExecutionMode,
       webSearch: welcomeWebSearch,
@@ -1026,6 +1103,7 @@ export const ChatPage: React.FC = () => {
     };
     setWelcomeMessage('');
     setWelcomeImages([]);
+    setWelcomeAttachmentMeta([]);
     setWelcomeAllowExternalMedia(false);
     setWelcomeWebSearch(false);
     setWelcomeTools(DEFAULT_COMPOSER_TOOLS);
@@ -1122,7 +1200,6 @@ export const ChatPage: React.FC = () => {
           const wsRes = await chatApi.setSessionWorkspace(session.id, true);
           if (wsRes.success && wsRes.data) {
             syncWorkspaceIntoSessionStore(session.id, wsRes.data);
-            setWorkspaceDrawerOpen(true);
           }
         }
       } catch (error) {
@@ -1143,20 +1220,14 @@ export const ChatPage: React.FC = () => {
     }
   };
 
-  const handleModelChange = async (
-    event: React.ChangeEvent<HTMLSelectElement>
-  ) => {
-    const selection = chatModelSelectionFromKey(
-      welcomeModels,
-      event.target.value
-    );
+  const handleSelectWelcomeModelKey = (optionKey: string) => {
+    const selection = chatModelSelectionFromKey(welcomeModels, optionKey);
     if (!selection) return;
     setSelectedModel(
       selection.model,
       selection.providerType,
       selection.providerId
     );
-    // Don't auto-create session on model change, let user click "New Chat"
   };
 
   const handleCancelSupervisor = useCallback(async () => {
@@ -1181,11 +1252,7 @@ export const ChatPage: React.FC = () => {
       providerType?: string | null;
       providerId?: string | null;
     }>,
-    executionMeta?: {
-      mode: ComposerExecutionMode;
-      allowExternalMedia: boolean;
-      workspaceEnabled?: boolean;
-    },
+    executionMeta?: ComposerExecutionMeta,
     retryContext?: {
       userMessageId: string;
     }
@@ -1221,6 +1288,8 @@ export const ChatPage: React.FC = () => {
         mode: modeChoice,
         allowExternalMedia: executionMeta.allowExternalMedia,
         workspaceEnabled: effectiveWorkspaceEnabled,
+        decisionConfig: executionMeta.decisionConfig,
+        fusionConfig: executionMeta.fusionConfig,
       });
       activeSupervisorIdRef.current = executionId;
       setSupervisorBusy(true);
@@ -1285,6 +1354,16 @@ export const ChatPage: React.FC = () => {
           });
       }, 650);
 
+      const decisionFocus = executionMeta.decisionConfig?.taskFocus;
+      const decisionRequiredCaps =
+        decisionFocus === 'coding'
+          ? (['coding'] as const)
+          : decisionFocus === 'vision'
+            ? (['vision'] as const)
+            : decisionFocus === 'research'
+              ? (['reasoning'] as const)
+              : undefined;
+
       const runPromise =
         modeChoice === 'decision'
           ? fusionApi.executeDecisionSupervisor({
@@ -1296,6 +1375,15 @@ export const ChatPage: React.FC = () => {
               images,
               allowExternalMedia: executionMeta.allowExternalMedia,
               workspaceEnabled: effectiveWorkspaceEnabled,
+              ...(executionMeta.decisionConfig?.supervisorPrimaryKey
+                ? {
+                    supervisorPrimaryKey:
+                      executionMeta.decisionConfig.supervisorPrimaryKey,
+                  }
+                : {}),
+              ...(decisionRequiredCaps
+                ? { requiredCapabilities: [...decisionRequiredCaps] }
+                : {}),
               ...(effectiveWorkTaskId
                 ? { workTaskId: effectiveWorkTaskId }
                 : {}),
@@ -1309,10 +1397,20 @@ export const ChatPage: React.FC = () => {
               images,
               allowExternalMedia: executionMeta.allowExternalMedia,
               workspaceEnabled: effectiveWorkspaceEnabled,
+              ...(executionMeta.fusionConfig?.modelKeys?.length
+                ? { workerPoolKeys: executionMeta.fusionConfig.modelKeys }
+                : {}),
+              ...(executionMeta.fusionConfig?.proposerCount
+                ? { maxConcurrency: executionMeta.fusionConfig.proposerCount }
+                : {}),
+              ...(executionMeta.fusionConfig?.includeJudge !== undefined
+                ? { includeJudge: executionMeta.fusionConfig.includeJudge }
+                : {}),
+              includeSynthesis:
+                executionMeta.fusionConfig?.includeSynthesis !== false,
               ...(effectiveWorkTaskId
                 ? { workTaskId: effectiveWorkTaskId }
                 : {}),
-              includeSynthesis: true,
             });
 
       void runPromise
@@ -1466,16 +1564,72 @@ export const ChatPage: React.FC = () => {
   );
 
   if (!currentSession) {
-    const hasAdvancedFeatures = welcomeImages.length > 0;
+    const welcomeAttachmentItems = ensureAttachmentItems(
+      welcomeImages,
+      welcomeAttachmentMeta
+    );
+    const handleStarterAction = (
+      id: 'code' | 'image' | 'research' | 'chat'
+    ) => {
+      if (id === 'code') {
+        setWelcomeExecutionMode('decision');
+        setWelcomeExecutionBehavior('agent');
+        setWelcomeWorkspaceEnabled(true);
+        setWelcomeDecisionConfig(prev => ({
+          ...prev,
+          taskFocus: 'coding',
+          useWorkspace: true,
+        }));
+        welcomeTextareaRef.current?.focus();
+      } else if (id === 'image') {
+        setWelcomeExecutionMode('auto');
+        welcomeImageInputRef.current?.click();
+      } else if (id === 'research') {
+        setWelcomeExecutionMode('auto');
+        if (welcomeWebSearchAllowed) setWelcomeWebSearch(true);
+        welcomeTextareaRef.current?.focus();
+      } else {
+        setWelcomeExecutionMode('auto');
+        setWelcomeExecutionBehavior('ask');
+        setWelcomeWorkspaceEnabled(false);
+        welcomeTextareaRef.current?.focus();
+      }
+    };
+
+    const starterActions = [
+      {
+        id: 'code' as const,
+        icon: Code2,
+        titleKey: 'chat.composer.starterCodeTitle',
+        descKey: 'chat.composer.starterCodeDesc',
+      },
+      {
+        id: 'image' as const,
+        icon: ImageIcon,
+        titleKey: 'chat.composer.starterImageTitle',
+        descKey: 'chat.composer.starterImageDesc',
+      },
+      {
+        id: 'research' as const,
+        icon: Globe,
+        titleKey: 'chat.composer.starterResearchTitle',
+        descKey: 'chat.composer.starterResearchDesc',
+      },
+      {
+        id: 'chat' as const,
+        icon: MessageSquare,
+        titleKey: 'chat.composer.starterChatTitle',
+        descKey: 'chat.composer.starterChatDesc',
+      },
+    ];
 
     return (
       <div className='flex h-full min-h-0 flex-1'>
-        <div className='relative h-full min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-20 sm:px-8 sm:py-24'>
-          {/* Chat controls, on the outer side of the private mode button */}
+        <div className='relative h-full min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-16 sm:px-8 sm:py-20'>
           <button
             onClick={() => setControlsOpen(open => !open)}
             className={cn(
-              'absolute inset-e-4 top-4 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-black/[0.07] bg-surface/65 text-gray-500 backdrop-blur-md transition-colors duration-150 hover:bg-surface-raised hover:text-gray-950 dark:border-white/8 dark:bg-dark-200/65 dark:text-dark-600 dark:hover:bg-dark-200 dark:hover:text-dark-950 sm:inset-e-6 sm:top-6',
+              'absolute inset-e-4 top-4 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-line bg-surface/70 text-ink-muted backdrop-blur-md transition-colors hover:bg-interactive-hover hover:text-ink sm:inset-e-6 sm:top-6 dark:border-white/10 dark:bg-dark-200/70',
               controlsOpen && 'text-primary-600 dark:text-primary-400'
             )}
             type='button'
@@ -1486,92 +1640,74 @@ export const ChatPage: React.FC = () => {
             <SlidersHorizontal className='h-4 w-4' />
           </button>
 
-          {/* Private Mode Button - Top Right Corner */}
           <button
             onClick={() => startPrivateSession()}
             disabled={
               (!selectedModel && models.length === 0) ||
               (Boolean(selectedModel) && !selectedModelAvailable)
             }
-            className='absolute inset-e-15 top-4 z-10 flex items-center gap-2 rounded-full border border-black/[0.07] bg-surface/65 px-3 py-2 text-xs font-medium text-gray-500 backdrop-blur-md transition-colors duration-150 hover:bg-surface-raised hover:text-gray-950 disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/8 dark:bg-dark-200/65 dark:text-dark-600 dark:hover:bg-dark-200 dark:hover:text-dark-950 sm:inset-e-17 sm:top-6'
+            className='absolute inset-e-15 top-4 z-10 flex items-center gap-2 rounded-full border border-line bg-surface/70 px-3 py-2 text-xs font-medium text-ink-muted backdrop-blur-md transition-colors hover:bg-interactive-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50 sm:inset-e-17 sm:top-6 dark:border-white/10 dark:bg-dark-200/70'
             title={t('chat.session.privateTooltip')}
           >
             <Ghost className='h-3.5 w-3.5' />
             <span>{t('chat.session.incognito', 'Incognito Chat')}</span>
           </button>
 
-          <div className='relative z-1 mx-auto flex min-h-full w-full max-w-3xl flex-col items-center justify-center wide:max-w-none'>
+          <div className='relative z-1 mx-auto flex min-h-full w-full max-w-3xl flex-col items-center justify-center'>
             <div
               key={welcomePrompt.id}
-              className='mb-8 flex flex-col items-center text-center animate-fade-in sm:mb-10'
+              className='mb-6 flex flex-col items-center text-center animate-fade-in'
               aria-live='polite'
             >
-              <div className='mb-3 flex items-center justify-center gap-3'>
+              <div className='mb-2.5 flex items-center justify-center gap-2.5'>
                 <LogoMark
                   size='sm'
                   label={null}
-                  className='h-9 w-9 shrink-0 p-0 text-ink'
+                  className='h-8 w-8 shrink-0 p-0 text-ink'
                 />
-                <h1 className='max-w-3xl text-balance text-[clamp(1.75rem,3.5vw,2.35rem)] font-medium leading-tight tracking-[-0.02em] text-ink rtl:tracking-normal'>
+                <h1 className='max-w-2xl text-balance text-[clamp(1.6rem,3vw,2.15rem)] font-medium leading-tight tracking-[-0.02em] text-ink rtl:tracking-normal'>
                   {welcomePrompt.title}
                 </h1>
               </div>
-              <p className='max-w-xl text-balance text-[15px] leading-relaxed text-ink-subtle'>
+              <p className='max-w-lg text-balance text-[14px] leading-relaxed text-ink-subtle'>
                 {welcomePrompt.subtitle}
               </p>
             </div>
 
             {welcomeModels.length > 0 ? (
-              <div className='w-full'>
-                {/* Advanced Features Panel */}
-                {showWelcomeAdvanced && (
-                  <div className='mb-3 animate-slide-up rounded-2xl border border-black/[0.07] bg-surface/80 p-4 shadow-xs backdrop-blur-xl dark:border-white/8 dark:bg-dark-200/80'>
-                    <ImageUpload
-                      images={welcomeImages}
-                      onImagesChange={next => {
-                        setWelcomeImages(next);
-                        if (next.length === 0) {
-                          setWelcomeAllowExternalMedia(false);
-                        }
-                      }}
-                      maxImages={10}
-                    />
-                    <div className='mt-3 flex items-center justify-between gap-3 border-t border-black/6 pt-3 dark:border-white/[0.07]'>
-                      <span className='text-xs text-ink-muted'>
-                        {t('chat.input.menu.attachDocument')}
-                      </span>
-                      <Button
+              <div className='w-full space-y-5'>
+                {/* Compact optional starter cards */}
+                <div className='grid grid-cols-2 gap-2 sm:grid-cols-4'>
+                  {starterActions.map(card => {
+                    const Icon = card.icon;
+                    return (
+                      <button
+                        key={card.id}
                         type='button'
-                        size='sm'
-                        variant='outline'
-                        disabled={welcomeUploadingDocument}
-                        onClick={() => welcomeDocumentInputRef.current?.click()}
-                        className='shrink-0 whitespace-nowrap'
+                        data-testid={`starter-card-${card.id}`}
+                        onClick={() => handleStarterAction(card.id)}
+                        className='group flex items-start gap-2.5 rounded-xl border border-line bg-surface/80 p-2.5 text-start transition-colors duration-150 hover:border-primary-500/45 hover:bg-primary-500/6 dark:border-white/10 dark:bg-dark-100/80 dark:hover:border-primary-400/50 dark:hover:bg-primary-500/10'
                       >
-                        <Paperclip className='h-3.5 w-3.5' />
-                        <span className='ms-1.5'>
-                          {welcomeUploadingDocument
-                            ? t('documents.uploading')
-                            : t('chat.input.menu.attach')}
+                        <span className='mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface-subtle text-ink-muted transition-colors group-hover:bg-primary-500/15 group-hover:text-primary-600 dark:bg-dark-200 dark:group-hover:text-primary-300'>
+                          <Icon className='h-3.5 w-3.5' aria-hidden='true' />
                         </span>
-                      </Button>
-                      <input
-                        ref={welcomeDocumentInputRef}
-                        type='file'
-                        accept={UPLOAD_ACCEPT_ATTRIBUTE}
-                        className='hidden'
-                        onChange={event =>
-                          void handleWelcomeDocumentSelected(event)
-                        }
-                      />
-                    </div>
-                  </div>
-                )}
+                        <span className='min-w-0'>
+                          <span className='block truncate text-[12px] font-medium text-ink'>
+                            {t(card.titleKey)}
+                          </span>
+                          <span className='block truncate text-[10.5px] text-ink-subtle'>
+                            {t(card.descKey)}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
 
                 {welcomeRequiresExternalConsent && (
                   <label
                     data-testid='welcome-external-media-consent'
-                    className='mb-2.5 flex cursor-pointer items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-50/75 px-3 py-2 text-[11px] text-amber-900 dark:bg-amber-950/35 dark:text-amber-200'
+                    className='flex cursor-pointer items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-50/75 px-3 py-2 text-[11px] text-amber-900 dark:bg-amber-950/35 dark:text-amber-200'
                   >
                     <input
                       type='checkbox'
@@ -1605,9 +1741,53 @@ export const ChatPage: React.FC = () => {
                     }
                   />
                 )}
-                {/* Floating composer card: text row on top, controls below. */}
+
                 <form onSubmit={handleWelcomeSubmit}>
-                  <div data-composer-box='' className={composerSurfaceClass}>
+                  <div
+                    data-composer-box=''
+                    onDragOver={e => {
+                      if (e.dataTransfer.types.includes('Files')) {
+                        e.preventDefault();
+                        if (!welcomeDragOver) setWelcomeDragOver(true);
+                      }
+                    }}
+                    onDragLeave={e => {
+                      if (
+                        e.currentTarget.contains(e.relatedTarget as Node | null)
+                      ) {
+                        return;
+                      }
+                      setWelcomeDragOver(false);
+                    }}
+                    onDrop={e => {
+                      e.preventDefault();
+                      setWelcomeDragOver(false);
+                      void ingestWelcomeFiles(
+                        collectFilesFromDrop(e.dataTransfer)
+                      );
+                    }}
+                    className={cn(
+                      composerSurfaceClass,
+                      welcomeDragOver && composerDragOverClass
+                    )}
+                  >
+                    {/* Attachments ABOVE input */}
+                    <ComposerAttachments
+                      items={welcomeAttachmentItems}
+                      onRemove={idx => {
+                        setWelcomeImages(prev => {
+                          const next = prev.filter((_, i) => i !== idx);
+                          if (next.length === 0) {
+                            setWelcomeAllowExternalMedia(false);
+                          }
+                          return next;
+                        });
+                        setWelcomeAttachmentMeta(prev =>
+                          prev.filter((_, i) => i !== idx)
+                        );
+                      }}
+                    />
+
                     <ComposerSuggestions
                       ref={welcomeSuggestionsRef}
                       message={welcomeMessage}
@@ -1616,7 +1796,7 @@ export const ChatPage: React.FC = () => {
                         welcomeTextareaRef.current?.focus();
                       }}
                     />
-                    {/* Text Input */}
+
                     <CodeAwareTextarea
                       ref={welcomeTextareaRef}
                       value={welcomeMessage}
@@ -1624,189 +1804,104 @@ export const ChatPage: React.FC = () => {
                         setWelcomeMessage(e.target.value)
                       }
                       onKeyDown={handleWelcomeKeyDown}
+                      onPaste={handleWelcomePaste}
                       placeholder={t('chat.input.messagePlaceholder')}
                       aria-label={t('chat.input.messagePlaceholder')}
-                      className='m-0! block w-full min-h-9 max-h-[160px] resize-none rounded-none! border-0! bg-transparent! px-2! pt-1.5! pb-2! shadow-none! scrollbar-thin scrollbar-thumb-gray-300 placeholder:text-ink-subtle focus:border-0! focus:bg-transparent! focus:shadow-none! focus:ring-0! dark:scrollbar-thumb-dark-400 text-[0.9375rem] leading-relaxed touch-manipulation'
+                      className='m-0! block w-full min-h-8 max-h-[160px] resize-none rounded-none! border-0! bg-transparent! px-1.5! pt-1! pb-1.5! shadow-none! scrollbar-thin scrollbar-thumb-gray-300 placeholder:text-ink-subtle focus:border-0! focus:bg-transparent! focus:shadow-none! focus:ring-0! dark:scrollbar-thumb-dark-400 text-[0.9rem] leading-relaxed touch-manipulation'
                       rows={1}
                     />
 
-                    {/* Controls row */}
-                    <div className='flex items-center gap-1.5'>
-                      <Button
+                    {/* Exact compact toolbar: [Attach] ... [Mode/Model] [Capabilities] [Send] */}
+                    <div className='flex items-center gap-1'>
+                      <button
                         type='button'
-                        variant='ghost'
-                        size='sm'
-                        onClick={() =>
-                          setShowWelcomeAdvanced(!showWelcomeAdvanced)
-                        }
+                        data-testid='welcome-attach-button'
+                        disabled={welcomeUploadingDocument}
+                        onClick={() => welcomeImageInputRef.current?.click()}
                         className={cn(
-                          'h-9 w-9 p-0! rounded-full shrink-0',
-                          'bg-surface-subtle text-ink-muted hover:bg-hover-solid hover:text-ink dark:bg-surface-raised dark:hover:bg-surface-overlay transition-colors touch-manipulation',
-                          hasAdvancedFeatures &&
-                            'text-primary-600 dark:text-primary-400',
-                          showWelcomeAdvanced && 'bg-hover-solid text-ink'
+                          'relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-interactive-hover hover:text-ink focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500/40 touch-manipulation',
+                          welcomeImages.length > 0 &&
+                            'text-primary-600 dark:text-primary-400'
                         )}
                         title={t('chat.input.attachImages')}
                         aria-label={t('chat.input.attachImages')}
-                        aria-expanded={showWelcomeAdvanced}
                       >
-                        {hasAdvancedFeatures ? (
-                          <div className='relative flex items-center justify-center'>
-                            <Paperclip className='h-4 w-4' />
-                            <div className='absolute -top-0.5 -inset-e-0.5 h-1.5 w-1.5 bg-primary-500 rounded-full' />
-                          </div>
-                        ) : showWelcomeAdvanced ? (
-                          <Minus className='h-4 w-4' />
-                        ) : (
-                          <Plus className='h-4 w-4' />
+                        <Paperclip className='h-4 w-4' aria-hidden='true' />
+                        {welcomeImages.length > 0 && (
+                          <span
+                            aria-hidden='true'
+                            className='absolute top-1 inset-e-1 h-1.5 w-1.5 rounded-full bg-primary-500 dark:bg-primary-400'
+                          />
                         )}
-                      </Button>
+                      </button>
 
-                      {welcomeThinkingAvailable && (
-                        <ThinkingSelector
-                          value={welcomeThinking}
-                          inheritedValue={welcomeInheritedThinking}
-                          onChange={setWelcomeThinking}
-                        />
-                      )}
-
-                      {welcomeWebSearchAllowed && !welcomeIsDecisionModel && (
-                        <Button
-                          type='button'
-                          variant='ghost'
-                          size='sm'
-                          onClick={() => setWelcomeWebSearch(active => !active)}
-                          className={cn(
-                            'h-9 w-9 p-0 rounded-full shrink-0 flex items-center justify-center',
-                            'text-ink-muted hover:bg-interactive-hover hover:text-ink',
-                            'transition-colors duration-150 touch-manipulation',
-                            welcomeWebSearch &&
-                              'bg-primary-50 text-primary-600 dark:bg-primary-900/25 dark:text-primary-400'
-                          )}
-                          title={
-                            welcomeWebSearch
-                              ? t('chat.input.webSearchOn')
-                              : t('chat.input.webSearchOff')
-                          }
-                          aria-label={
-                            welcomeWebSearch
-                              ? t('chat.input.webSearchOn')
-                              : t('chat.input.webSearchOff')
-                          }
-                          aria-pressed={welcomeWebSearch}
-                        >
-                          <Globe className='h-4 w-4' />
-                        </Button>
-                      )}
-
-                      {!welcomeIsDecisionModel && (
-                        <ComposerToolsMenu
-                          value={welcomeTools}
-                          onChange={setWelcomeTools}
-                          buttonClassName='h-9 w-9'
-                        />
-                      )}
-
-                      {!welcomeIsDecisionModel && (
-                        <Button
-                          type='button'
-                          variant='ghost'
-                          size='sm'
-                          data-testid='welcome-workspace-toggle'
-                          onClick={() =>
-                            setWelcomeWorkspaceEnabled(!welcomeWorkspaceEnabled)
-                          }
-                          aria-pressed={welcomeWorkspaceEnabled}
-                          title={
-                            welcomeWorkspaceEnabled
-                              ? t('chat.workspace.toggleOn')
-                              : t('chat.workspace.toggleOff')
-                          }
-                          aria-label={
-                            welcomeWorkspaceEnabled
-                              ? t('chat.workspace.toggleOn')
-                              : t('chat.workspace.toggleOff')
-                          }
-                          className={cn(
-                            'h-8 shrink-0 gap-1 rounded-full px-2.5 text-[11px] font-medium transition-colors',
-                            welcomeWorkspaceEnabled
-                              ? 'bg-primary-50 text-primary-600 dark:bg-primary-900/25 dark:text-primary-400'
-                              : 'text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-dark-600 dark:hover:bg-dark-200 dark:hover:text-gray-100'
-                          )}
-                        >
-                          <FolderCode className='h-3.5 w-3.5 shrink-0' />
-                          <span className='hidden sm:inline'>
-                            {t('chat.workspace.shortLabel')}
-                          </span>
-                        </Button>
-                      )}
-
-                      {!welcomeIsDecisionModel && (
-                        <select
-                          aria-label={t('chat.modes.label')}
-                          data-testid='welcome-execution-mode'
-                          value={welcomeExecutionMode}
-                          onChange={e =>
-                            setWelcomeExecutionMode(
-                              e.target.value as ComposerExecutionMode
-                            )
-                          }
-                          className='h-8 rounded-full border border-black/[0.07] bg-surface/80 px-2.5 text-[11px] font-medium text-ink focus-visible:outline-2 focus-visible:outline-primary-500 dark:border-white/10 dark:bg-dark-200/80'
-                        >
-                          <option value='direct'>
-                            {t('chat.modes.direct')}
-                          </option>
-                          <option value='auto'>{t('chat.modes.auto')}</option>
-                          <option value='decision'>
-                            {t('chat.modes.decision')}
-                          </option>
-                          <option value='fusion'>
-                            {t('chat.modes.fusion')}
-                          </option>
-                        </select>
-                      )}
-
-                      {!welcomeIsDecisionModel && (
-                        <Button
-                          type='button'
-                          variant='ghost'
-                          size='sm'
-                          data-testid='open-fusion-button'
-                          title={t(
-                            'chat.fusion.title',
-                            'Multi-Model Fusion (opt-in)'
-                          )}
-                          aria-label={t(
-                            'chat.fusion.title',
-                            'Multi-Model Fusion (opt-in)'
-                          )}
-                          onClick={() => setWelcomeFusionOpen(true)}
-                          className='h-9 w-9 shrink-0 rounded-full p-0 text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-dark-600 dark:hover:bg-dark-200 dark:hover:text-gray-100'
-                        >
-                          <Layers className='h-4 w-4' />
-                        </Button>
-                      )}
+                      <input
+                        ref={welcomeImageInputRef}
+                        type='file'
+                        accept={`${SUPPORTED_IMAGE_MIME_TYPES.join(',')},${UPLOAD_ACCEPT_ATTRIBUTE}`}
+                        multiple
+                        className='hidden'
+                        onChange={event =>
+                          void handleWelcomeImageFilesSelected(event)
+                        }
+                      />
+                      <input
+                        ref={welcomeDocumentInputRef}
+                        type='file'
+                        accept={UPLOAD_ACCEPT_ATTRIBUTE}
+                        className='hidden'
+                        onChange={event =>
+                          void handleWelcomeDocumentSelected(event)
+                        }
+                      />
 
                       <div className='min-w-0 flex-1' />
 
-                      {/* Model selector pill */}
-                      <div className='hidden sm:block'>
-                        <ModelSelector
-                          models={welcomeModels}
-                          selectedModel={selectedModelKey}
-                          onModelChange={handleModelChange}
-                          getModelValue={chatModelOptionKey}
-                          className='min-w-[140px] max-w-[210px]'
-                          compact
-                          showImageGen={showImageGeneration}
-                        />
-                      </div>
+                      <UnifiedModeModelSelector
+                        executionMode={welcomeExecutionMode}
+                        onExecutionModeChange={setWelcomeExecutionMode}
+                        models={welcomeModels}
+                        selectedModelKey={selectedModelKey}
+                        onSelectModelKey={handleSelectWelcomeModelKey}
+                        decisionConfig={welcomeDecisionConfig}
+                        onDecisionConfigChange={next => {
+                          setWelcomeDecisionConfig(next);
+                          if (next.useWorkspace !== undefined) {
+                            setWelcomeWorkspaceEnabled(next.useWorkspace);
+                          }
+                        }}
+                        fusionConfig={welcomeFusionConfig}
+                        onFusionConfigChange={setWelcomeFusionConfig}
+                        initialPrompt={welcomeMessage}
+                        onUseFusionSynthesis={text => setWelcomeMessage(text)}
+                        isDecisionModel={welcomeIsDecisionModel}
+                      />
 
-                      {/* Send uses the shared neutral primary treatment. */}
+                      <CapabilitiesPopover
+                        thinkingAvailable={welcomeThinkingAvailable}
+                        thinkingValue={welcomeThinking}
+                        inheritedThinking={welcomeInheritedThinking}
+                        onThinkingChange={setWelcomeThinking}
+                        executionBehavior={welcomeExecutionBehavior}
+                        onExecutionBehaviorChange={behavior => {
+                          setWelcomeExecutionBehavior(behavior);
+                          setWelcomeWorkspaceEnabled(behavior === 'agent');
+                        }}
+                        webSearchAvailable={
+                          welcomeWebSearchAllowed && !welcomeIsDecisionModel
+                        }
+                        webSearchActive={welcomeWebSearch}
+                        onWebSearchChange={setWelcomeWebSearch}
+                        isDecisionModel={welcomeIsDecisionModel}
+                        composerTools={welcomeTools}
+                        onComposerToolsChange={setWelcomeTools}
+                      />
+
                       <Button
                         type='submit'
                         variant='primary'
                         size='sm'
+                        data-testid='welcome-send-button'
                         disabled={
                           !welcomeMessage.trim() ||
                           welcomeModels.length === 0 ||
@@ -1823,20 +1918,7 @@ export const ChatPage: React.FC = () => {
                   </div>
                 </form>
 
-                {/* Mobile model selector */}
-                <div className='sm:hidden mt-4'>
-                  <ModelSelector
-                    models={welcomeModels}
-                    selectedModel={selectedModelKey}
-                    onModelChange={handleModelChange}
-                    getModelValue={chatModelOptionKey}
-                    className='w-full'
-                    compact
-                    showImageGen={showImageGeneration}
-                  />
-                </div>
-
-                <p className='mt-4 text-center text-[10px] leading-relaxed text-ink-subtle'>
+                <p className='text-center text-[10px] leading-relaxed text-ink-subtle'>
                   {welcomeAssistantName
                     ? t('chat.footer.disclaimerNamed', {
                         name: welcomeAssistantName,
@@ -1860,14 +1942,6 @@ export const ChatPage: React.FC = () => {
           open={controlsOpen}
           onClose={() => setControlsOpen(false)}
         />
-        {welcomeFusionOpen && (
-          <FusionPanel
-            open={welcomeFusionOpen}
-            initialPrompt={welcomeMessage}
-            onClose={() => setWelcomeFusionOpen(false)}
-            onUseSynthesis={text => setWelcomeMessage(text)}
-          />
-        )}
       </div>
     );
   }
@@ -1915,28 +1989,29 @@ export const ChatPage: React.FC = () => {
           <div className='min-w-0 flex-1' />
           {/* Room for the sources trigger, which sits here below xl. */}
           <div aria-hidden='true' className='w-9 shrink-0 xl:hidden' />
-          {!currentSession?.isPrivate && (
-            <button
-              onClick={() => setWorkspaceDrawerOpen(open => !open)}
-              data-testid='header-workspace-button'
-              className={cn(
-                'flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-black/[0.07] bg-surface/65 px-2.5 text-[11px] font-medium text-gray-500 backdrop-blur-md transition-colors duration-150 hover:bg-surface-raised hover:text-gray-950 dark:border-white/8 dark:bg-dark-200/65 dark:text-dark-600 dark:hover:bg-dark-200 dark:hover:text-dark-950',
-                (workspaceDrawerOpen ||
-                  currentSession.settings?.workEnabled === true ||
-                  workspaceSnapshot?.enabled === true) &&
-                  'text-primary-600 dark:text-primary-400'
-              )}
-              type='button'
-              title={t('chat.workspace.openDrawer')}
-              aria-label={t('chat.workspace.openDrawer')}
-              aria-expanded={workspaceDrawerOpen}
-            >
-              <FolderCode className='h-3.5 w-3.5 shrink-0' />
-              <span className='hidden sm:inline'>
-                {t('chat.workspace.shortLabel')}
-              </span>
-            </button>
-          )}
+          {!currentSession?.isPrivate &&
+            (Boolean(currentSession.settings?.workTaskId) ||
+              workspaceSnapshot?.enabled === true ||
+              workspaceDrawerOpen) && (
+              <button
+                onClick={() => setWorkspaceDrawerOpen(open => !open)}
+                data-testid='header-workspace-button'
+                className={cn(
+                  'flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface/65 px-2.5 text-[11px] font-medium text-ink-muted backdrop-blur-md transition-colors hover:bg-interactive-hover hover:text-ink dark:border-white/10 dark:bg-dark-200/65',
+                  workspaceDrawerOpen &&
+                    'border-primary-500/40 text-primary-600 dark:text-primary-400'
+                )}
+                type='button'
+                title={t('chat.workspaceInline.openProject')}
+                aria-label={t('chat.workspaceInline.openProject')}
+                aria-expanded={workspaceDrawerOpen}
+              >
+                <FolderCode className='h-3.5 w-3.5 shrink-0' />
+                <span className='hidden sm:inline'>
+                  {t('chat.workspaceInline.openProject')}
+                </span>
+              </button>
+            )}
           <button
             onClick={() => setControlsOpen(open => !open)}
             className={cn(
@@ -2002,6 +2077,8 @@ export const ChatPage: React.FC = () => {
                               mode: prev.mode,
                               allowExternalMedia: prev.allowExternalMedia,
                               workspaceEnabled: prev.workspaceEnabled,
+                              decisionConfig: prev.decisionConfig,
+                              fusionConfig: prev.fusionConfig,
                             },
                             { userMessageId: prev.userMessageId }
                           );

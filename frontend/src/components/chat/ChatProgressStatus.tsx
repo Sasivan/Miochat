@@ -16,12 +16,15 @@
  */
 
 import React, { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
+  ExternalLink,
+  FolderCode,
   GitBranch,
   Loader2,
   RefreshCw,
@@ -38,24 +41,26 @@ interface ChatProgressStatusProps {
   onCancel?: () => void;
 }
 
-const PHASE_LABELS: Record<string, string> = {
-  draft: 'Draft',
-  submitted: 'Submitted',
-  queued: 'Queued',
-  inspecting_attachments: 'Checking attachments',
-  planning: 'Planning',
-  selecting_model: 'Selecting model',
-  executing: 'Running',
-  streaming: 'Streaming',
-  reviewing: 'Reviewing',
-  correction_requested: 'Refining',
-  retrying_failover: 'Switching backup',
-  integrating: 'Integrating',
-  verifying: 'Verifying',
-  completed: 'Completed',
-  partial_completed: 'Partial result',
-  failed: 'Failed',
-  cancelled: 'Cancelled',
+const PHASE_LABEL_KEYS: Record<string, string> = {
+  draft: 'chat.workspaceInline.phaseDraft',
+  submitted: 'chat.workspaceInline.phaseSubmitted',
+  queued: 'chat.workspaceInline.phaseQueued',
+  inspecting_attachments: 'chat.workspaceInline.phaseAttachments',
+  planning: 'chat.workspaceInline.phasePlanning',
+  selecting_model: 'chat.workspaceInline.phaseSelectingModel',
+  creating_files: 'chat.workspaceInline.phaseCreatingFiles',
+  installing_dependencies: 'chat.workspaceInline.phaseInstallingDeps',
+  executing: 'chat.workspaceInline.phaseRunning',
+  streaming: 'chat.workspaceInline.phaseStreaming',
+  reviewing: 'chat.workspaceInline.phaseReviewing',
+  correction_requested: 'chat.workspaceInline.phaseRefining',
+  retrying_failover: 'chat.workspaceInline.phaseFailover',
+  integrating: 'chat.workspaceInline.phaseIntegrating',
+  verifying: 'chat.workspaceInline.phaseVerifying',
+  completed: 'chat.workspaceInline.phaseCompleted',
+  partial_completed: 'chat.workspaceInline.phasePartial',
+  failed: 'chat.workspaceInline.phaseFailed',
+  cancelled: 'chat.workspaceInline.phaseCancelled',
 };
 
 function statusTone(status: string): string {
@@ -84,6 +89,7 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
   onRetry,
   onCancel,
 }) => {
+  const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
 
   if (!phase && !execution && !error) return null;
@@ -96,6 +102,8 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
       'inspecting_attachments',
       'planning',
       'selecting_model',
+      'creating_files',
+      'installing_dependencies',
       'executing',
       'streaming',
       'reviewing',
@@ -104,7 +112,15 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
       'integrating',
       'verifying',
     ].includes(activePhase);
-  const label = PHASE_LABELS[activePhase] ?? activePhase;
+  const label = PHASE_LABEL_KEYS[activePhase]
+    ? t(PHASE_LABEL_KEYS[activePhase])
+    : activePhase;
+  const hasWorkspace = Boolean(execution?.workspace?.workTaskId);
+  const previewUrl =
+    typeof execution?.workspace?.previewUrl === 'string' &&
+    execution.workspace.previewUrl.length > 0
+      ? execution.workspace.previewUrl
+      : null;
 
   const minStart: number | null =
     execution?.workers.reduce<number | null>((min, w) => {
@@ -122,14 +138,17 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
       : 1;
 
   return (
-    <div className='my-2 rounded-lg border border-line bg-surface-subtle/60 text-xs'>
-      <button
-        type='button'
-        onClick={() => setExpanded(prev => !prev)}
-        className='flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary-500'
-        aria-expanded={expanded}
-      >
-        <div className='flex min-w-0 items-center gap-2'>
+    <div
+      data-testid='chat-inline-execution-status'
+      className='my-2 rounded-xl border border-line bg-surface-subtle/70 text-xs dark:border-white/10 dark:bg-dark-100/80'
+    >
+      <div className='flex items-center justify-between gap-2 px-3 py-2'>
+        <button
+          type='button'
+          onClick={() => setExpanded(prev => !prev)}
+          className='flex min-w-0 flex-1 items-center gap-2 text-start focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary-500'
+          aria-expanded={expanded}
+        >
           {error ? (
             <AlertTriangle className='h-3.5 w-3.5 shrink-0 text-red-600 dark:text-red-400' />
           ) : isActive ? (
@@ -137,75 +156,75 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
           ) : (
             <CheckCircle2 className='h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400' />
           )}
-          <span className='font-medium text-ink'>{label}</span>
+          <span className='shrink-0 font-medium text-ink'>{label}</span>
           {(summary || execution?.planSummary || error) && (
             <span className='truncate text-ink-muted'>
               {error ?? summary ?? execution?.planSummary}
             </span>
           )}
           {execution?.supervisorBackupActivated && (
-            <span className='shrink-0 rounded border border-amber-500/30 bg-amber-50/70 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950/30 dark:text-amber-200'>
-              Backup supervisor
-            </span>
-          )}
-          {execution?.mockExecution && (
-            <span className='shrink-0 rounded border border-line px-1.5 py-0.5 text-[10px] text-ink-muted'>
-              Deterministic test mode
-            </span>
-          )}
-        </div>
-        <div className='flex shrink-0 items-center gap-2'>
-          {onCancel && isActive && (
-            <span
-              role='button'
-              tabIndex={0}
-              onClick={e => {
-                e.stopPropagation();
-                onCancel();
-              }}
-              onKeyDown={e => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onCancel();
-                }
-              }}
-              className='inline-flex items-center gap-1 rounded border border-red-500/30 bg-surface px-2 py-0.5 text-[11px] font-medium text-red-700 hover:bg-red-50/70 dark:text-red-300 dark:hover:bg-red-950/30'
-            >
-              Stop
-            </span>
-          )}
-          {onRetry && error && (
-            <span
-              role='button'
-              tabIndex={0}
-              onClick={e => {
-                e.stopPropagation();
-                onRetry();
-              }}
-              onKeyDown={e => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onRetry();
-                }
-              }}
-              className='inline-flex items-center gap-1 rounded border border-line bg-surface px-2 py-0.5 text-[11px] font-medium text-ink hover:bg-surface-subtle'
-            >
-              <RefreshCw className='h-3 w-3' />
-              Retry
+            <span className='shrink-0 text-[10px] font-medium text-amber-700 dark:text-amber-300'>
+              · {t('chat.workspaceInline.backupSupervisor')}
             </span>
           )}
           {expanded ? (
-            <ChevronDown className='h-3.5 w-3.5 text-ink-muted' />
+            <ChevronDown className='ms-auto h-3.5 w-3.5 shrink-0 text-ink-muted' />
           ) : (
-            <ChevronRight className='h-3.5 w-3.5 text-ink-muted' />
+            <ChevronRight className='ms-auto h-3.5 w-3.5 shrink-0 text-ink-muted' />
+          )}
+        </button>
+
+        <div className='flex shrink-0 items-center gap-1.5'>
+          {previewUrl && (
+            <a
+              href={previewUrl}
+              target='_blank'
+              rel='noopener noreferrer'
+              className='inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300'
+            >
+              <ExternalLink className='h-3 w-3' aria-hidden='true' />
+              {t('chat.workspaceInline.preview')}
+            </a>
+          )}
+          {hasWorkspace && (
+            <button
+              type='button'
+              data-testid='execution-open-project-button'
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent('libre:open-chat-workspace')
+                )
+              }
+              className='inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-0.5 text-[10.5px] font-medium text-ink hover:bg-interactive-hover dark:border-white/10 dark:bg-dark-200'
+            >
+              <FolderCode className='h-3 w-3' aria-hidden='true' />
+              {t('chat.workspaceInline.openProject')}
+            </button>
+          )}
+          {onCancel && isActive && (
+            <button
+              type='button'
+              onClick={onCancel}
+              className='inline-flex items-center gap-1 rounded-md border border-red-500/30 bg-surface px-2 py-0.5 text-[10.5px] font-medium text-red-700 hover:bg-red-50/70 dark:bg-dark-200 dark:text-red-300'
+            >
+              {t('chat.workspaceInline.stop')}
+            </button>
+          )}
+          {onRetry && error && (
+            <button
+              type='button'
+              onClick={onRetry}
+              className='inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-0.5 text-[10.5px] font-medium text-ink hover:bg-interactive-hover dark:bg-dark-200'
+            >
+              <RefreshCw className='h-3 w-3' />
+              {t('chat.workspaceInline.retry')}
+            </button>
           )}
         </div>
-      </button>
+      </div>
 
       {expanded && execution && (
-        <div className='space-y-3 border-t border-line px-3 py-2.5'>
+        <div className='space-y-3 border-t border-line px-3 py-2.5 dark:border-white/10'>
           <div className='flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ink-muted'>
             <span>
               Mode:{' '}
