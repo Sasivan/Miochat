@@ -33,6 +33,8 @@ import {
   Globe,
   ImageIcon,
   MessageSquare,
+  PanelRightClose,
+  PanelRightOpen,
   Paperclip,
   SlidersHorizontal,
 } from 'lucide-react';
@@ -45,10 +47,10 @@ import {
 import { VoiceModeOverlay } from '@/components/VoiceModeOverlay';
 import { ChatControlsPanel } from '@/components/ChatControlsPanel';
 import { ChatProgressStatus } from '@/components/chat/ChatProgressStatus';
-import { ChatWorkspaceDrawer } from '@/components/chat/ChatWorkspaceDrawer';
+import { InsightWorkspacePanel } from '@/components/chat/InsightWorkspacePanel';
+import type { InsightTab } from '@/components/chat/insightActivity';
 import { fusionApi, type SupervisorExecutionView } from '@/utils/api/fusionApi';
 import { ConnectModels } from '@/components/ConnectModels';
-import { ChatSourcesPanel } from '@/components/ChatSourcesPanel';
 import { CodeAwareTextarea } from '@/components/CodeAwareTextarea';
 import {
   ComposerSuggestions,
@@ -335,7 +337,14 @@ export const ChatPage: React.FC = () => {
     useState<ChatWorkspaceSnapshot | null>(null);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [workspaceToggling, setWorkspaceToggling] = useState(false);
-  const [workspaceDrawerOpen, setWorkspaceDrawerOpen] = useState(false);
+  const [workspaceDrawerOpen, setWorkspaceDrawerOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [insightTab, setInsightTab] = useState<InsightTab>('insight');
+  const [requestedFilePath, setRequestedFilePath] = useState<{
+    path: string;
+    nonce: number;
+  } | null>(null);
   const [workspaceRefreshNonce, setWorkspaceRefreshNonce] = useState(0);
   const followUpsEnabled = useAppStore(
     state => state.preferences.showFollowUpSuggestions !== false
@@ -833,19 +842,36 @@ export const ChatPage: React.FC = () => {
     syncWorkspaceIntoSessionStore,
   ]);
 
-  // Open drawer when requested from assistant message workspace badge
+  // Open Insight workspace when requested from inline cards or code blocks
   useEffect(() => {
-    const handleOpenWorkspace = () => {
-      if (!currentSession?.id || currentSession.isPrivate) return;
+    const handleOpenWorkspace = (event: Event) => {
+      if (!currentSession?.id) return;
+      const detail = (event as CustomEvent<{ filePath?: unknown }>).detail;
+      const filePath =
+        typeof detail?.filePath === 'string' && detail.filePath.trim()
+          ? detail.filePath.trim()
+          : null;
+      setInsightTab('files');
       setWorkspaceDrawerOpen(true);
       setWorkspaceRefreshNonce(n => n + 1);
+      if (filePath && !currentSession.isPrivate) {
+        setRequestedFilePath({ path: filePath, nonce: Date.now() });
+      }
+    };
+    const handleOpenInsight = () => {
+      if (!currentSession?.id) return;
+      setInsightTab('insight');
+      setWorkspaceDrawerOpen(true);
     };
     window.addEventListener('libre:open-chat-workspace', handleOpenWorkspace);
-    return () =>
+    window.addEventListener('libre:open-insight', handleOpenInsight);
+    return () => {
       window.removeEventListener(
         'libre:open-chat-workspace',
         handleOpenWorkspace
       );
+      window.removeEventListener('libre:open-insight', handleOpenInsight);
+    };
   }, [currentSession?.id, currentSession?.isPrivate]);
 
   // Refresh workspace files & preview state when a turn completes across any mode
@@ -1987,24 +2013,25 @@ export const ChatPage: React.FC = () => {
             </button>
           )}
           <div className='min-w-0 flex-1' />
-          {/* Room for the sources trigger, which sits here below xl. */}
-          <div aria-hidden='true' className='w-9 shrink-0 xl:hidden' />
           {!currentSession?.isPrivate &&
             (Boolean(currentSession.settings?.workTaskId) ||
-              workspaceSnapshot?.enabled === true ||
-              workspaceDrawerOpen) && (
+              workspaceSnapshot?.enabled === true) && (
               <button
-                onClick={() => setWorkspaceDrawerOpen(open => !open)}
+                onClick={() => {
+                  setInsightTab('files');
+                  setWorkspaceDrawerOpen(true);
+                }}
                 data-testid='header-workspace-button'
                 className={cn(
                   'flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface/65 px-2.5 text-[11px] font-medium text-ink-muted backdrop-blur-md transition-colors hover:bg-interactive-hover hover:text-ink dark:border-white/10 dark:bg-dark-200/65',
                   workspaceDrawerOpen &&
+                    insightTab === 'files' &&
                     'border-primary-500/40 text-primary-600 dark:text-primary-400'
                 )}
                 type='button'
                 title={t('chat.workspaceInline.openProject')}
                 aria-label={t('chat.workspaceInline.openProject')}
-                aria-expanded={workspaceDrawerOpen}
+                aria-expanded={workspaceDrawerOpen && insightTab === 'files'}
               >
                 <FolderCode className='h-3.5 w-3.5 shrink-0' />
                 <span className='hidden sm:inline'>
@@ -2012,6 +2039,28 @@ export const ChatPage: React.FC = () => {
                 </span>
               </button>
             )}
+          <button
+            onClick={() => setWorkspaceDrawerOpen(open => !open)}
+            data-testid='header-insight-button'
+            className={cn(
+              'flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface/65 px-2.5 text-[11px] font-medium text-ink-muted backdrop-blur-md transition-colors hover:bg-interactive-hover hover:text-ink dark:border-white/10 dark:bg-dark-200/65',
+              workspaceDrawerOpen &&
+                'border-primary-500/40 text-primary-600 dark:text-primary-400'
+            )}
+            type='button'
+            title={t('chat.insight.title')}
+            aria-label={t('chat.insight.title')}
+            aria-expanded={workspaceDrawerOpen}
+          >
+            {workspaceDrawerOpen ? (
+              <PanelRightClose className='h-3.5 w-3.5 shrink-0' />
+            ) : (
+              <PanelRightOpen className='h-3.5 w-3.5 shrink-0' />
+            )}
+            <span className='hidden sm:inline'>
+              {t('chat.insight.tabs.insight')}
+            </span>
+          </button>
           <button
             onClick={() => setControlsOpen(open => !open)}
             className={cn(
@@ -2046,13 +2095,35 @@ export const ChatPage: React.FC = () => {
               onFollowUpSelect={suggestion => handleSendMessage(suggestion)}
               className='flex-1'
             />
-            {(generationProgress || supervisorExecution || supervisorError) && (
+            {(isStreaming ||
+              generationProgress ||
+              supervisorExecution ||
+              supervisorError) && (
               <div className='mx-auto w-full max-w-3xl px-4 wide:max-w-none'>
                 <ChatProgressStatus
+                  session={currentSession}
+                  modeHint={
+                    lastSupervisorRequest?.sessionId === currentSession.id
+                      ? lastSupervisorRequest.mode === 'fusion'
+                        ? 'fusion'
+                        : lastSupervisorRequest.mode === 'decision'
+                          ? 'decision'
+                          : 'auto'
+                      : undefined
+                  }
                   phase={generationProgress?.phase}
                   summary={generationProgress?.summary}
+                  isStreaming={isStreaming}
+                  streamingThinking={streamingThinking}
                   execution={supervisorExecution}
+                  toolActivities={toolActivities}
+                  activeToolCalls={activeToolCalls}
+                  workspaceSnapshot={workspaceSnapshot}
                   error={supervisorError ?? generationProgress?.error}
+                  onOpenInsight={() => {
+                    setInsightTab('insight');
+                    setWorkspaceDrawerOpen(true);
+                  }}
                   onCancel={
                     supervisorBusy
                       ? () => void handleCancelSupervisor()
@@ -2138,22 +2209,41 @@ export const ChatPage: React.FC = () => {
               lastAssistantMessage={lastAssistantMessage}
             />
           )}
-          {currentSession && !currentSession.isPrivate && (
-            <ChatWorkspaceDrawer
-              sessionId={currentSession.id}
+          {currentSession && (
+            <InsightWorkspacePanel
+              session={currentSession}
               open={workspaceDrawerOpen}
-              snapshot={workspaceSnapshot}
-              loading={workspaceLoading}
-              toggling={workspaceToggling}
-              refreshNonce={workspaceRefreshNonce}
+              activeTab={insightTab}
+              onTabChange={setInsightTab}
               onClose={() => setWorkspaceDrawerOpen(false)}
-              onToggleEnabled={handleSetWorkspaceEnabled}
+              modeHint={
+                lastSupervisorRequest?.sessionId === currentSession.id
+                  ? lastSupervisorRequest.mode === 'fusion'
+                    ? 'fusion'
+                    : lastSupervisorRequest.mode === 'decision'
+                      ? 'decision'
+                      : 'auto'
+                  : undefined
+              }
+              phase={generationProgress?.phase}
+              summary={generationProgress?.summary}
+              error={supervisorError ?? generationProgress?.error}
+              isStreaming={isStreaming}
+              streamingThinking={streamingThinking}
+              execution={supervisorExecution}
+              toolActivities={toolActivities}
+              activeToolCalls={activeToolCalls}
+              workspaceSnapshot={workspaceSnapshot}
+              workspaceLoading={workspaceLoading}
+              workspaceToggling={workspaceToggling}
+              refreshNonce={workspaceRefreshNonce}
+              requestedFilePath={requestedFilePath}
+              onToggleWorkspaceEnabled={handleSetWorkspaceEnabled}
               onSnapshotChange={snap =>
                 syncWorkspaceIntoSessionStore(currentSession.id, snap)
               }
             />
           )}
-          <ChatSourcesPanel session={currentSession} />
           <ChatControlsPanel
             session={currentSession}
             open={controlsOpen}

@@ -123,10 +123,10 @@ test('compact composer places attachments above input and wires Ctrl+V paste and
   assert.match(chatPage, /onPaste=\{handleWelcomePaste\}/);
   assert.match(chatPage, /starter-card-\$\{card\.id\}/);
 
-  // Workspace drawer stays hidden by default; only the explicit Open project event opens it
-  const drawerOpenCalls =
-    chatPage.match(/setWorkspaceDrawerOpen\(true\)/g) ?? [];
-  assert.equal(drawerOpenCalls.length, 1);
+  // Insight workspace opens on desktop by default and only switches via explicit user/event triggers
+  assert.match(chatPage, /libre:open-chat-workspace/);
+  assert.match(chatPage, /libre:open-insight/);
+  assert.match(chatPage, /data-testid='header-insight-button'/);
 });
 
 test('unified Mode & Model popup replaces standalone FusionPanel with Auto/Decision/Fusion/Models tabs', () => {

@@ -15,30 +15,48 @@
  * limitations under the License.
  */
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Circle,
   Clock,
   ExternalLink,
   FolderCode,
-  GitBranch,
   Loader2,
+  PanelRightOpen,
   RefreshCw,
+  SkipForward,
 } from 'lucide-react';
+import type { ChatSession, ChatToolCall, ToolActivity } from '@/types';
+import type { ChatWorkspaceSnapshot } from '@/utils/api';
 import type { SupervisorExecutionView } from '@/utils/api/fusionApi';
 import { cn } from '@/utils';
+import {
+  buildInsightActivity,
+  type InsightWorkflowStep,
+  type StepStatus,
+  type WorkflowMode,
+} from './insightActivity';
 
 interface ChatProgressStatusProps {
+  session?: ChatSession | null;
+  modeHint?: WorkflowMode;
   phase?: string;
   summary?: string;
+  isStreaming?: boolean;
+  streamingThinking?: string;
   execution?: SupervisorExecutionView | null;
+  toolActivities?: ToolActivity[];
+  activeToolCalls?: ChatToolCall[];
+  workspaceSnapshot?: ChatWorkspaceSnapshot | null;
   error?: string | null;
   onRetry?: () => void;
   onCancel?: () => void;
+  onOpenInsight?: () => void;
 }
 
 const PHASE_LABEL_KEYS: Record<string, string> = {
@@ -63,108 +81,213 @@ const PHASE_LABEL_KEYS: Record<string, string> = {
   cancelled: 'chat.workspaceInline.phaseCancelled',
 };
 
-function statusTone(status: string): string {
-  if (status === 'completed' || status === 'verified') {
-    return 'text-emerald-700 dark:text-emerald-300 border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-950/30';
+function StepIcon({ status }: { status: StepStatus }) {
+  switch (status) {
+    case 'completed':
+      return (
+        <CheckCircle2 className='h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400' />
+      );
+    case 'active':
+      return (
+        <Loader2 className='h-3.5 w-3.5 shrink-0 animate-spin text-primary-600 dark:text-primary-400' />
+      );
+    case 'failed':
+      return (
+        <AlertTriangle className='h-3.5 w-3.5 shrink-0 text-red-600 dark:text-red-400' />
+      );
+    case 'warning':
+      return (
+        <AlertTriangle className='h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400' />
+      );
+    case 'skipped':
+      return <SkipForward className='h-3 w-3 shrink-0 text-ink-subtle' />;
+    default:
+      return <Circle className='h-3 w-3 shrink-0 text-ink-subtle/70' />;
   }
-  if (status === 'failed' || status === 'conflicts_detected') {
-    return 'text-red-700 dark:text-red-300 border-red-500/30 bg-red-50/70 dark:bg-red-950/30';
-  }
-  if (
-    status === 'cancelled' ||
-    status === 'partial_completed' ||
-    status === 'partial_with_gaps' ||
-    status === 'retrying_failover'
-  ) {
-    return 'text-amber-700 dark:text-amber-300 border-amber-500/30 bg-amber-50/70 dark:bg-amber-950/30';
-  }
-  return 'text-ink-muted border-line bg-surface-subtle';
 }
 
 export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
+  session,
+  modeHint,
   phase,
   summary,
+  isStreaming,
+  streamingThinking,
   execution,
+  toolActivities,
+  activeToolCalls,
+  workspaceSnapshot,
   error,
   onRetry,
   onCancel,
+  onOpenInsight,
 }) => {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
+  const [expandedProposers, setExpandedProposers] = useState<
+    Record<string, boolean>
+  >({});
 
-  if (!phase && !execution && !error) return null;
-
-  const activePhase = execution?.status ?? phase ?? 'executing';
-  const isActive =
-    !error &&
+  const activity = useMemo(
+    () =>
+      buildInsightActivity({
+        session,
+        modeHint,
+        phase,
+        summary,
+        error,
+        isStreaming,
+        streamingThinking,
+        execution,
+        toolActivities,
+        activeToolCalls,
+        workspaceSnapshot,
+      }),
     [
-      'queued',
-      'inspecting_attachments',
-      'planning',
-      'selecting_model',
-      'creating_files',
-      'installing_dependencies',
-      'executing',
-      'streaming',
-      'reviewing',
-      'correction_requested',
-      'retrying_failover',
-      'integrating',
-      'verifying',
-    ].includes(activePhase);
-  const label = PHASE_LABEL_KEYS[activePhase]
-    ? t(PHASE_LABEL_KEYS[activePhase])
-    : activePhase;
-  const hasWorkspace = Boolean(execution?.workspace?.workTaskId);
-  const previewUrl =
-    typeof execution?.workspace?.previewUrl === 'string' &&
-    execution.workspace.previewUrl.length > 0
-      ? execution.workspace.previewUrl
-      : null;
+      session,
+      modeHint,
+      phase,
+      summary,
+      error,
+      isStreaming,
+      streamingThinking,
+      execution,
+      toolActivities,
+      activeToolCalls,
+      workspaceSnapshot,
+    ]
+  );
 
-  const minStart: number | null =
-    execution?.workers.reduce<number | null>((min, w) => {
-      if (w.startedAtMs === null) return min;
-      return min === null ? w.startedAtMs : Math.min(min, w.startedAtMs);
-    }, null) ?? null;
-  const maxFinish: number | null =
-    execution?.workers.reduce<number | null>((max, w) => {
-      if (w.finishedAtMs === null) return max;
-      return max === null ? w.finishedAtMs : Math.max(max, w.finishedAtMs);
-    }, null) ?? null;
-  const totalSpanMs =
-    minStart !== null && maxFinish !== null
-      ? Math.max(1, maxFinish - minStart)
-      : 1;
+  if (!phase && !execution && !error && !isStreaming) return null;
+
+  const modeLabel =
+    activity.mode === 'fusion'
+      ? t('chat.insight.modes.fusion')
+      : activity.mode === 'decision'
+        ? t('chat.insight.modes.decision')
+        : activity.mode === 'auto'
+          ? t('chat.insight.modes.auto')
+          : t('chat.insight.modes.direct');
+
+  const phaseLabel = PHASE_LABEL_KEYS[activity.activePhase]
+    ? t(PHASE_LABEL_KEYS[activity.activePhase])
+    : activity.activePhase;
+
+  const toggleProposer = (id: string) => {
+    setExpandedProposers(prev => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const renderStepRow = (step: InsightWorkflowStep) => {
+    const label = step.titleKey.startsWith('chat.')
+      ? t(step.titleKey)
+      : step.titleKey;
+    return (
+      <div
+        key={step.id}
+        className='flex items-start gap-2 border-b border-line/60 py-1.5 last:border-b-0'
+      >
+        <div className='mt-0.5'>
+          <StepIcon status={step.status} />
+        </div>
+        <div className='min-w-0 flex-1'>
+          <div className='flex flex-wrap items-center justify-between gap-2'>
+            <span
+              className={cn(
+                'text-[11px] font-medium',
+                step.status === 'skipped' ? 'text-ink-subtle' : 'text-ink'
+              )}
+            >
+              {label}
+            </span>
+            {step.summary && (
+              <span className='max-w-[55%] truncate text-[10.5px] text-ink-muted'>
+                {step.summary}
+              </span>
+            )}
+          </div>
+          {step.details.length > 0 && (
+            <ul className='mt-0.5 space-y-0.5 text-[10.5px] text-ink-muted'>
+              {step.details.slice(0, 3).map((detail, idx) => (
+                <li key={idx} className='truncate'>
+                  {detail}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  // Ordinary chat shows a lightweight thinking/status line only (no code bar).
+  if (activity.isOrdinaryChat && !error) {
+    return (
+      <div
+        data-testid='chat-inline-execution-status'
+        data-mode={activity.mode}
+        data-ordinary-chat='true'
+        className='my-1.5 flex items-center justify-between gap-2 px-1 text-[11.5px] text-ink-muted'
+      >
+        <div className='flex min-w-0 items-center gap-2'>
+          <StepIcon status={activity.status} />
+          <span className='font-medium text-ink'>
+            {activity.thinkingSummary.active
+              ? t('chat.insight.thinkingActive')
+              : phaseLabel}
+          </span>
+          {summary && (
+            <span className='truncate text-ink-muted'>{summary}</span>
+          )}
+        </div>
+        <button
+          type='button'
+          onClick={() =>
+            onOpenInsight
+              ? onOpenInsight()
+              : window.dispatchEvent(new CustomEvent('libre:open-insight'))
+          }
+          className='inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-ink-subtle transition-colors hover:bg-interactive-hover hover:text-ink'
+        >
+          <PanelRightOpen className='h-3 w-3' />
+          <span>{t('chat.insight.tabs.insight')}</span>
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div
       data-testid='chat-inline-execution-status'
-      className='my-2 rounded-xl border border-line bg-surface-subtle/70 text-xs dark:border-white/10 dark:bg-dark-100/80'
+      data-mode={activity.mode}
+      data-ordinary-chat={String(activity.isOrdinaryChat)}
+      className='my-2 border-y border-line/80 bg-surface-subtle/40 text-xs'
     >
-      <div className='flex items-center justify-between gap-2 px-3 py-2'>
+      <div className='flex items-center justify-between gap-2 px-2.5 py-2'>
         <button
           type='button'
           onClick={() => setExpanded(prev => !prev)}
           className='flex min-w-0 flex-1 items-center gap-2 text-start focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary-500'
           aria-expanded={expanded}
         >
-          {error ? (
-            <AlertTriangle className='h-3.5 w-3.5 shrink-0 text-red-600 dark:text-red-400' />
-          ) : isActive ? (
-            <Loader2 className='h-3.5 w-3.5 shrink-0 animate-spin text-primary-600 dark:text-primary-400' />
-          ) : (
-            <CheckCircle2 className='h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400' />
-          )}
-          <span className='shrink-0 font-medium text-ink'>{label}</span>
+          <StepIcon status={activity.status} />
+          <span className='shrink-0 text-[10.5px] font-medium text-primary-600 dark:text-primary-400'>
+            {modeLabel}
+          </span>
+          <span className='shrink-0 font-medium text-ink'>{phaseLabel}</span>
           {(summary || execution?.planSummary || error) && (
             <span className='truncate text-ink-muted'>
               {error ?? summary ?? execution?.planSummary}
             </span>
           )}
-          {execution?.supervisorBackupActivated && (
+          {activity.backupActivated && (
             <span className='shrink-0 text-[10px] font-medium text-amber-700 dark:text-amber-300'>
               · {t('chat.workspaceInline.backupSupervisor')}
+            </span>
+          )}
+          {activity.elapsedLabel && (
+            <span className='hidden shrink-0 items-center gap-0.5 text-[10.5px] text-ink-subtle sm:inline-flex'>
+              <Clock className='h-2.5 w-2.5' />
+              {activity.elapsedLabel}
             </span>
           )}
           {expanded ? (
@@ -174,19 +297,19 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
           )}
         </button>
 
-        <div className='flex shrink-0 items-center gap-1.5'>
-          {previewUrl && (
+        <div className='flex shrink-0 items-center gap-1'>
+          {activity.previewUrl && (
             <a
-              href={previewUrl}
+              href={activity.previewUrl}
               target='_blank'
               rel='noopener noreferrer'
-              className='inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300'
+              className='inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300'
             >
               <ExternalLink className='h-3 w-3' aria-hidden='true' />
-              {t('chat.workspaceInline.preview')}
+              <span>{t('chat.workspaceInline.preview')}</span>
             </a>
           )}
-          {hasWorkspace && (
+          {activity.hasWorkspaceActivity && (
             <button
               type='button'
               data-testid='execution-open-project-button'
@@ -195,17 +318,32 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
                   new CustomEvent('libre:open-chat-workspace')
                 )
               }
-              className='inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-0.5 text-[10.5px] font-medium text-ink hover:bg-interactive-hover dark:border-white/10 dark:bg-dark-200'
+              className='inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-ink-muted hover:bg-interactive-hover hover:text-ink'
             >
               <FolderCode className='h-3 w-3' aria-hidden='true' />
-              {t('chat.workspaceInline.openProject')}
+              <span>{t('chat.workspaceInline.openProject')}</span>
             </button>
           )}
-          {onCancel && isActive && (
+          <button
+            type='button'
+            onClick={() =>
+              onOpenInsight
+                ? onOpenInsight()
+                : window.dispatchEvent(new CustomEvent('libre:open-insight'))
+            }
+            className='inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-ink-muted hover:bg-interactive-hover hover:text-ink'
+            title={t('chat.insight.tabs.insight')}
+          >
+            <PanelRightOpen className='h-3 w-3' aria-hidden='true' />
+            <span className='hidden sm:inline'>
+              {t('chat.insight.tabs.insight')}
+            </span>
+          </button>
+          {onCancel && activity.isActive && (
             <button
               type='button'
               onClick={onCancel}
-              className='inline-flex items-center gap-1 rounded-md border border-red-500/30 bg-surface px-2 py-0.5 text-[10.5px] font-medium text-red-700 hover:bg-red-50/70 dark:bg-dark-200 dark:text-red-300'
+              className='rounded px-1.5 py-0.5 text-[10.5px] font-medium text-red-700 hover:bg-red-500/10 dark:text-red-300'
             >
               {t('chat.workspaceInline.stop')}
             </button>
@@ -214,7 +352,7 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
             <button
               type='button'
               onClick={onRetry}
-              className='inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-0.5 text-[10.5px] font-medium text-ink hover:bg-interactive-hover dark:bg-dark-200'
+              className='inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-ink hover:bg-interactive-hover'
             >
               <RefreshCw className='h-3 w-3' />
               {t('chat.workspaceInline.retry')}
@@ -223,162 +361,67 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
         </div>
       </div>
 
-      {expanded && execution && (
-        <div className='space-y-3 border-t border-line px-3 py-2.5 dark:border-white/10'>
-          <div className='flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ink-muted'>
-            <span>
-              Mode:{' '}
-              <strong className='text-ink'>
-                {execution.mode === 'decision_supervisor'
-                  ? 'Decision Supervisor'
-                  : 'Fusion Parallel'}
-              </strong>
-            </span>
-            <span>
-              Supervisor:{' '}
-              <strong className='text-ink'>
-                {execution.supervisorActualKey ??
-                  execution.supervisorPrimaryKey ??
-                  'none'}
-              </strong>
-              {execution.supervisorBackupStatus ===
-                'single_model_no_backup' && (
-                <span className='ml-1 text-amber-700 dark:text-amber-300'>
-                  (no backup available)
-                </span>
-              )}
-            </span>
-            {execution.correctionCyclesCompleted > 0 && (
-              <span>Corrections: {execution.correctionCyclesCompleted}</span>
-            )}
-            <span>{execution.stoppingReason}</span>
+      {expanded && (
+        <div className='border-t border-line/70 px-3 py-2'>
+          <div>
+            {activity.steps
+              .filter(step => step.status !== 'skipped')
+              .map(renderStepRow)}
           </div>
 
-          {execution.workers.length > 0 && (
-            <div className='space-y-1.5'>
-              <div className='flex items-center gap-1.5 text-[11px] font-medium text-ink'>
-                <GitBranch className='h-3 w-3' />
-                Subtasks ({execution.workers.length})
+          {activity.mode === 'fusion' && activity.proposers.length > 0 && (
+            <div className='mt-2 border-t border-line/70 pt-2'>
+              <div className='mb-1 text-[10.5px] font-medium text-ink-muted'>
+                {t('chat.insight.proposersTitle', {
+                  count: activity.proposers.length,
+                })}
               </div>
-              {execution.workers.map(w => {
-                const offsetPct =
-                  minStart !== null && w.startedAtMs !== null
-                    ? ((w.startedAtMs - minStart) / totalSpanMs) * 100
-                    : 0;
-                const widthPct =
-                  w.startedAtMs !== null && w.finishedAtMs !== null
-                    ? Math.max(
-                        4,
-                        ((w.finishedAtMs - w.startedAtMs) / totalSpanMs) * 100
-                      )
-                    : 0;
+              {activity.proposers.map(proposer => {
+                const isOpen = Boolean(expandedProposers[proposer.id]);
                 return (
                   <div
-                    key={w.taskId}
-                    className='rounded border border-line bg-surface p-2'
+                    key={proposer.id}
+                    className='border-b border-line/50 py-1 last:border-b-0'
                   >
-                    <div className='flex flex-wrap items-center justify-between gap-2'>
-                      <span className='font-medium text-ink'>{w.title}</span>
-                      <div className='flex items-center gap-1.5'>
-                        {w.backupActivated && (
-                          <span className='rounded border border-amber-500/30 bg-amber-50/70 px-1.5 py-0.5 text-[10px] text-amber-800 dark:bg-amber-950/30 dark:text-amber-200'>
-                            Backup active
-                          </span>
-                        )}
-                        {w.untrustedInjectionSuspected && (
-                          <span
-                            title={`Flagged untrusted patterns: ${(w.untrustedFlags ?? []).join(', ')}`}
-                            className='rounded border border-red-500/30 bg-red-50/70 px-1.5 py-0.5 text-[10px] text-red-700 dark:bg-red-950/30 dark:text-red-300'
-                          >
-                            Untrusted flagged
-                          </span>
-                        )}
-                        <span
-                          className={cn(
-                            'rounded border px-1.5 py-0.5 text-[10px] font-medium',
-                            statusTone(w.status)
-                          )}
-                        >
-                          {w.status}
-                        </span>
-                      </div>
-                    </div>
-                    <div className='mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-ink-muted'>
-                      <span>
-                        Model:{' '}
-                        {w.actualDeploymentKey ??
-                          w.selectedDeploymentKey ??
-                          'unassigned'}
+                    <button
+                      type='button'
+                      onClick={() => toggleProposer(proposer.id)}
+                      aria-expanded={isOpen}
+                      className='flex w-full items-center gap-2 text-start text-[11px] hover:text-ink'
+                    >
+                      <StepIcon status={proposer.status} />
+                      <span className='min-w-0 flex-1 truncate font-medium text-ink'>
+                        {proposer.titleKey}
                       </span>
-                      {w.latencyMs !== null && (
-                        <span className='inline-flex items-center gap-1'>
-                          <Clock className='h-2.5 w-2.5' />
-                          {w.latencyMs}ms
+                      {proposer.deploymentKey && (
+                        <span className='truncate font-mono text-[10px] text-ink-subtle'>
+                          {proposer.deploymentKey}
                         </span>
                       )}
-                    </div>
-                    {widthPct > 0 && (
-                      <svg
-                        className='mt-1.5 h-1.5 w-full overflow-hidden rounded bg-surface-subtle'
-                        role='img'
-                        aria-label={`${w.title} timeline`}
-                      >
-                        <rect
-                          x={`${Math.min(offsetPct, 96)}%`}
-                          y='0'
-                          width={`${Math.min(widthPct, 100 - Math.min(offsetPct, 96))}%`}
-                          height='100%'
-                          rx='3'
-                          className='fill-primary-500/80'
-                        />
-                      </svg>
-                    )}
-                    {w.summary && (
-                      <p className='mt-1 text-[11px] text-ink-muted'>
-                        {w.summary}
-                      </p>
-                    )}
-                    {w.errors.length > 0 && (
-                      <p className='mt-1 text-[11px] text-red-600 dark:text-red-400'>
-                        {w.errors.join(' | ')}
-                      </p>
+                      {proposer.latencyMs !== null &&
+                        proposer.latencyMs !== undefined && (
+                          <span className='shrink-0 text-[10px] text-ink-subtle'>
+                            {proposer.latencyMs}ms
+                          </span>
+                        )}
+                      {isOpen ? (
+                        <ChevronDown className='h-3 w-3 shrink-0 text-ink-muted' />
+                      ) : (
+                        <ChevronRight className='h-3 w-3 shrink-0 text-ink-muted' />
+                      )}
+                    </button>
+                    {isOpen && proposer.details.length > 0 && (
+                      <ul className='mt-1 space-y-0.5 ps-5 text-[10.5px] text-ink-muted'>
+                        {proposer.details.map((line, idx) => (
+                          <li key={idx} className='break-words'>
+                            {line}
+                          </li>
+                        ))}
+                      </ul>
                     )}
                   </div>
                 );
               })}
-            </div>
-          )}
-
-          {execution.integration && (
-            <div className='space-y-1 rounded border border-line bg-surface p-2 text-[11px]'>
-              <div className='flex items-center justify-between'>
-                <span className='font-medium text-ink'>Verification</span>
-                <span
-                  className={cn(
-                    'rounded border px-1.5 py-0.5 text-[10px] font-medium',
-                    statusTone(execution.integration.verificationOutcome)
-                  )}
-                >
-                  {execution.integration.verificationOutcome}
-                </span>
-              </div>
-              {execution.integration.contradictions.length > 0 && (
-                <p className='text-red-600 dark:text-red-400'>
-                  Contradictions:{' '}
-                  {execution.integration.contradictions.join('; ')}
-                </p>
-              )}
-              {execution.integration.missingSubtasks.length > 0 && (
-                <p className='text-amber-700 dark:text-amber-300'>
-                  Missing/incomplete:{' '}
-                  {execution.integration.missingSubtasks.join(', ')}
-                </p>
-              )}
-              {execution.integration.verificationNotes.map((note, idx) => (
-                <p key={idx} className='text-ink-muted'>
-                  {note}
-                </p>
-              ))}
             </div>
           )}
         </div>

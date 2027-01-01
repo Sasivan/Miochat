@@ -159,11 +159,12 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
       );
     }
 
+    // Hide non-compaction system prompt boxes from the conversation thread.
+    // They remain in session.messages for backend requests and ChatControlsPanel.
+    const visibleMessages = messages.filter(message => !sortsAsSystem(message));
+
     // Sort messages by their original index, then by branch index
-    const sortedMessages = [...messages].sort((a, b) => {
-      // System messages always come first
-      if (sortsAsSystem(a) && !sortsAsSystem(b)) return -1;
-      if (sortsAsSystem(b) && !sortsAsSystem(a)) return 1;
+    const sortedMessages = [...visibleMessages].sort((a, b) => {
       // Then sort by timestamp or branch index
       if (a.parentId === b.parentId) {
         return (a.branchIndex || 0) - (b.branchIndex || 0);
@@ -230,17 +231,10 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
       }
     }
 
-    // Sort groups to ensure proper conversation order
-    // System messages first, then by the timestamp of the first message in the group
-    return groups.sort((a, b) => {
-      const aFirstMsg = a.messages[0];
-      const bFirstMsg = b.messages[0];
-
-      if (sortsAsSystem(aFirstMsg) && !sortsAsSystem(bFirstMsg)) return -1;
-      if (sortsAsSystem(bFirstMsg) && !sortsAsSystem(aFirstMsg)) return 1;
-
-      return aFirstMsg.timestamp - bFirstMsg.timestamp;
-    });
+    // Sort groups by timestamp of the first message in the group
+    return groups.sort(
+      (a, b) => a.messages[0].timestamp - b.messages[0].timestamp
+    );
   }, [messages]);
 
   const historyItems = useMemo<ConversationHistoryItem[]>(() => {

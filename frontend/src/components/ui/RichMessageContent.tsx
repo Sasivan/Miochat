@@ -107,7 +107,7 @@ const RichMessageContentBase: React.FC<RichMessageContentProps> = ({
   }, [html, math]);
 
   const markdownComponents: Components = {
-    code({ className, children, node: _node, ...props }: MarkdownCodeProps) {
+    code({ className, children, node, ...props }: MarkdownCodeProps) {
       const match = /language-([^\s]+)/.exec(className || '');
       const rawCode = String(children);
       const codeString = rawCode.replace(/\n$/, '');
@@ -115,10 +115,26 @@ const RichMessageContentBase: React.FC<RichMessageContentProps> = ({
       const isBlockCode = Boolean(language) || rawCode.includes('\n');
 
       if (isBlockCode) {
+        const meta =
+          node && typeof node === 'object' && 'data' in node
+            ? String((node.data as { meta?: unknown } | undefined)?.meta ?? '')
+            : '';
+        const metaMatch =
+          /(?:^|\s)(?:filename|file|title|path)=["']?([a-zA-Z0-9._/-]+\.[a-zA-Z0-9]{1,12})["']?/.exec(
+            meta
+          );
+        const firstLine = codeString.split('\n')[0]?.trim() ?? '';
+        const commentMatch =
+          /^(?:#|\/\/|\/\*+|<!--)\s*([a-zA-Z0-9._/-]+\.[a-zA-Z0-9]{1,12})(?:\s*(?:\*\/|-->))?$/.exec(
+            firstLine
+          );
+        const filename = metaMatch?.[1] ?? commentMatch?.[1] ?? null;
+
         return (
           <MessageCodeBlock
             code={codeString}
             language={language}
+            filename={filename}
             state='complete'
           >
             <div className='overflow-x-auto'>

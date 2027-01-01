@@ -24,6 +24,7 @@ import {
   Copy,
   Download,
   Eye,
+  FolderCode,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
@@ -95,17 +96,34 @@ function detectPreviewType(
 interface MessageCodeBlockProps {
   code: string;
   language?: string | null;
+  filename?: string | null;
   state: 'streaming' | 'complete';
   children: React.ReactNode;
 }
 
+const isSafeRelativeFilePath = (value: string): boolean => {
+  const trimmed = value.trim().replace(/^\/+/, '');
+  if (!trimmed || trimmed.length > 200) return false;
+  if (
+    trimmed.includes('..') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('\0')
+  ) {
+    return false;
+  }
+  return /^[a-zA-Z0-9._/-]+\.[a-zA-Z0-9]{1,12}$/.test(trimmed);
+};
+
 export function MessageCodeBlock({
   code,
   language,
+  filename,
   state,
   children,
 }: MessageCodeBlockProps) {
   const { t } = useTranslation();
+  const safeFilename =
+    filename && isSafeRelativeFilePath(filename) ? filename.trim() : null;
   const openArtifactPanel = useAppStore(state => state.openArtifactPanel);
   const [copiedCode, setCopiedCode] = React.useState<string | null>(null);
   const [manualExpanded, setManualExpanded] = React.useState<boolean | null>(
@@ -166,11 +184,22 @@ export function MessageCodeBlock({
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = `snippet.${extension}`;
+    anchor.download = safeFilename
+      ? safeFilename.split('/').pop() || `snippet.${extension}`
+      : `snippet.${extension}`;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
     URL.revokeObjectURL(url);
+  };
+
+  const handleOpenInWorkspace = () => {
+    if (!safeFilename) return;
+    window.dispatchEvent(
+      new CustomEvent('libre:open-chat-workspace', {
+        detail: { filePath: safeFilename },
+      })
+    );
   };
 
   const handlePreview = () => {
@@ -199,6 +228,14 @@ export function MessageCodeBlock({
       <div className='flex h-10 items-center justify-between border-b border-line bg-surface-raised/70 px-3.5 dark:border-white/10 dark:bg-white/[0.035]'>
         <div className='flex min-w-0 items-center gap-2'>
           <Code2 className='h-3.5 w-3.5 shrink-0 text-ink-subtle dark:text-dark-500' />
+          {safeFilename && (
+            <span
+              data-testid='code-block-filename'
+              className='truncate font-mono text-[11px] font-medium text-ink dark:text-dark-900'
+            >
+              {safeFilename}
+            </span>
+          )}
           <span className='truncate font-mono text-[11px] font-medium lowercase tracking-[-0.01em] text-ink-muted dark:text-dark-700'>
             {languageLabel}
           </span>
@@ -213,6 +250,18 @@ export function MessageCodeBlock({
             >
               <span className='h-1.5 w-1.5 animate-pulse rounded-full bg-primary-400' />
             </span>
+          )}
+          {safeFilename && state === 'complete' && (
+            <button
+              type='button'
+              onClick={handleOpenInWorkspace}
+              data-testid='code-block-open-file'
+              className='flex h-7 w-7 items-center justify-center rounded-md text-ink-subtle transition-colors hover:bg-surface-subtle hover:text-primary-600 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-400/70 dark:text-dark-500 dark:hover:bg-white/8 dark:hover:text-primary-400'
+              title={t('chat.insight.openFile')}
+              aria-label={`${t('chat.insight.openFile')}: ${safeFilename}`}
+            >
+              <FolderCode className='h-3.5 w-3.5' />
+            </button>
           )}
           {lineCount > COLLAPSE_THRESHOLD && (
             <button

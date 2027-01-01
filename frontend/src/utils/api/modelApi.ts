@@ -125,6 +125,20 @@ export interface OllamaRuntimeSettings {
   baseUrl: string;
 }
 
+export interface PublicHealthCheck {
+  id: string;
+  status: 'pass' | 'warn' | 'fail';
+  required: boolean;
+  latencyMs: number;
+}
+
+export interface PublicHealthReport {
+  status: 'ready' | 'not_ready';
+  timestamp: string;
+  version: string;
+  checks: PublicHealthCheck[];
+}
+
 export const ollamaApi = {
   // Backend process liveness check (distinguishes backend down from Ollama down)
   checkBackendLive: (): Promise<ApiResponse<{ status: string }>> => {
@@ -132,6 +146,19 @@ export const ollamaApi = {
       return createDemoResponse({ status: 'ok' }, true);
     }
     return api.get('/health/live', { timeout: 6000 }).then(res => res.data);
+  },
+
+  // Backend readiness check (reports public dependency checks without exposing secrets)
+  checkBackendReady: (): Promise<ApiResponse<PublicHealthReport>> => {
+    if (isDemoMode()) {
+      return createDemoResponse<PublicHealthReport>({
+        status: 'ready',
+        timestamp: new Date().toISOString(),
+        version: 'demo',
+        checks: [],
+      });
+    }
+    return api.get('/health/ready', { timeout: 6000 }).then(res => res.data);
   },
 
   // Health check
