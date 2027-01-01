@@ -1123,6 +1123,98 @@ export function ensureSQLiteStage5Database(
 
       CREATE INDEX IF NOT EXISTS idx_supervisor_executions_user_mode_created
         ON supervisor_executions(user_id, mode, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS model_health_state (
+        deployment_key TEXT PRIMARY KEY,
+        provider_id TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        health_state TEXT NOT NULL,
+        successes INTEGER NOT NULL DEFAULT 0,
+        total_requests INTEGER NOT NULL DEFAULT 0,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0,
+        ema_latency_ms REAL NOT NULL DEFAULT 1500,
+        last_success_at TEXT,
+        last_failure_at TEXT,
+        last_failure_category TEXT,
+        cooldown_started_at TEXT,
+        cooldown_until_ms INTEGER NOT NULL DEFAULT 0,
+        last_health_check_at TEXT,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_model_health_provider
+        ON model_health_state(provider_id, cooldown_until_ms);
+
+      CREATE TABLE IF NOT EXISTS unified_execution_requests (
+        request_id TEXT PRIMARY KEY,
+        trace_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        session_id TEXT,
+        assistant_message_id TEXT,
+        mode TEXT NOT NULL,
+        state TEXT NOT NULL,
+        requested_deployment_key TEXT,
+        selected_deployment_key TEXT,
+        actual_deployment_key TEXT,
+        fallback_occurred INTEGER NOT NULL DEFAULT 0,
+        workspace_task_id TEXT,
+        idempotency_key TEXT,
+        error_category TEXT,
+        error_message TEXT,
+        terminal_reason TEXT,
+        ttft_ms REAL,
+        latency_ms REAL,
+        usage_json TEXT,
+        has_non_idempotent_tools INTEGER NOT NULL DEFAULT 0,
+        events_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        finished_at TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_unified_exec_user_created
+        ON unified_execution_requests(user_id, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_unified_exec_state
+        ON unified_execution_requests(state);
+
+      CREATE TABLE IF NOT EXISTS feedback_quality_events (
+        event_id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        request_id TEXT,
+        rating INTEGER NOT NULL CHECK (rating IN (-1, 1)),
+        reasons_json TEXT NOT NULL DEFAULT '[]',
+        execution_mode TEXT NOT NULL DEFAULT 'direct',
+        actual_deployment_key TEXT,
+        provider_id TEXT,
+        model_id TEXT,
+        categories_json TEXT NOT NULL DEFAULT '["general"]',
+        routing_decision_json TEXT,
+        fallback_used INTEGER NOT NULL DEFAULT 0,
+        execution_succeeded INTEGER NOT NULL DEFAULT 1,
+        latency_ms REAL,
+        prompt_tokens INTEGER,
+        completion_tokens INTEGER,
+        fusion_attribution_json TEXT,
+        exploration_used INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_fqe_user_msg_created
+        ON feedback_quality_events(user_id, message_id, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_fqe_deployment_created
+        ON feedback_quality_events(actual_deployment_key, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS exploration_settings (
+        user_id TEXT PRIMARY KEY,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        rate REAL NOT NULL DEFAULT 0.05 CHECK (rate >= 0 AND rate <= 0.05),
+        allow_categories_json TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL
+      );
     `);
     initializedStage5Databases.add(db);
   }

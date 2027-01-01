@@ -26,7 +26,7 @@ import type {
 } from '@/utils/api/fusionApi';
 import type { PublicHealthReport } from '@/utils/api/modelApi';
 
-export type InsightTab = 'insight' | 'files' | 'terminal' | 'browser';
+export type InsightTab = 'insight' | 'files' | 'terminal' | 'browser' | 'history';
 
 export type InsightSectionId =
   | 'overview'
@@ -172,6 +172,31 @@ export interface InsightActivityModel {
   history: InsightHistoryEntry[];
   previewUrl: string | null;
   recommendedSection: InsightSectionId;
+  ttftMs: number | null;
+  usageSummary: {
+    promptTokens: number | null;
+    completionTokens: number | null;
+    totalTokens: number;
+    thresholdLabel: string;
+  } | null;
+  consensusStatus: string | null;
+  contradictionsDetected: boolean;
+  synthesisStatus: string | null;
+}
+
+/**
+ * Bucket real token counts at 1K/5K thresholds. Returns null when token usage
+ * is unavailable so the UI never fabricates or estimates usage.
+ */
+export function formatTokenThreshold(
+  tokens: number | null | undefined
+): string | null {
+  if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) {
+    return null;
+  }
+  if (tokens >= 5000) return '5K+ tok';
+  if (tokens >= 1000) return '1K+ tok';
+  return '<1K tok';
 }
 
 const ACTIVE_PHASES = new Set([
@@ -1150,6 +1175,74 @@ export function buildInsightActivity(
     resources
   );
 
+  const lastAssistant = input.session?.messages
+    ? [...input.session.messages]
+        .reverse()
+        .find(message => message.role === 'assistant')
+    : undefined;
+  const execUsage = input.execution?.usage;
+  const rawMetaUsage = lastAssistant?.providerMetadata?.usage as
+    | {
+        promptTokens?: unknown;
+        completionTokens?: unknown;
+        totalTokens?: unknown;
+      }
+    | undefined;
+  const promptTokens =
+    typeof execUsage?.promptTokens === 'number'
+      ? execUsage.promptTokens
+      : typeof rawMetaUsage?.promptTokens === 'number'
+        ? rawMetaUsage.promptTokens
+        : typeof lastAssistant?.statistics?.prompt_eval_count === 'number'
+          ? lastAssistant.statistics.prompt_eval_count
+          : null;
+  const completionTokens =
+    typeof execUsage?.completionTokens === 'number'
+      ? execUsage.completionTokens
+      : typeof rawMetaUsage?.completionTokens === 'number'
+        ? rawMetaUsage.completionTokens
+        : typeof lastAssistant?.statistics?.eval_count === 'number'
+          ? lastAssistant.statistics.eval_count
+          : null;
+  const rawTotal =
+    typeof execUsage?.totalTokens === 'number'
+      ? execUsage.totalTokens
+      : typeof rawMetaUsage?.totalTokens === 'number'
+        ? rawMetaUsage.totalTokens
+        : promptTokens !== null || completionTokens !== null
+          ? (promptTokens ?? 0) + (completionTokens ?? 0)
+          : null;
+  const thresholdLabel = formatTokenThreshold(rawTotal);
+  const usageSummary =
+    rawTotal !== null && thresholdLabel
+      ? {
+          promptTokens,
+          completionTokens,
+          totalTokens: rawTotal,
+          thresholdLabel,
+        }
+      : null;
+
+  const rawTtft = lastAssistant?.providerMetadata?.ttftMs;
+  const ttftMs =
+    typeof rawTtft === 'number' && Number.isFinite(rawTtft)
+      ? Math.round(rawTtft)
+      : null;
+
+  const consensusStatus =
+    input.execution?.integration?.consensusStatus ??
+    (typeof lastAssistant?.providerMetadata?.consensusStatus === 'string'
+      ? lastAssistant.providerMetadata.consensusStatus
+      : null);
+  const contradictionsDetected =
+    input.execution?.integration?.contradictionsDetected === true ||
+    lastAssistant?.providerMetadata?.contradictionsDetected === true;
+  const synthesisStatus =
+    input.execution?.integration?.synthesisStatus ??
+    (typeof lastAssistant?.providerMetadata?.synthesisStatus === 'string'
+      ? lastAssistant.providerMetadata.synthesisStatus
+      : null);
+
   return {
     mode,
     isActive,
@@ -1171,5 +1264,10 @@ export function buildInsightActivity(
     history,
     previewUrl,
     recommendedSection,
+    ttftMs,
+    usageSummary,
+    consensusStatus,
+    contradictionsDetected,
+    synthesisStatus,
   };
 }

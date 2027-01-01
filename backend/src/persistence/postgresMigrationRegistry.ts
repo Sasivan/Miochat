@@ -38,6 +38,8 @@ import { POSTGRES_WORK_RUN_RESULTS_MIGRATION } from './postgresWorkRunResultsMig
 import { POSTGRES_WORK_RUN_THINK_MIGRATION } from './postgresWorkRunThinkMigration.js';
 import { POSTGRES_AUTH_SESSION_HARDENING_MIGRATION } from './postgresAuthSessionHardeningMigration.js';
 import { POSTGRES_SUPERVISOR_PERSISTENCE_MIGRATION } from './postgresSupervisorMigration.js';
+import { POSTGRES_EXECUTION_FOUNDATION_MIGRATION } from './postgresExecutionFoundationMigration.js';
+import { POSTGRES_QUALITY_INTELLIGENCE_MIGRATION } from './postgresQualityIntelligenceMigration.js';
 import type { PostgresMigration } from './postgresMigrationTypes.js';
 import { validatePostgresMigrationRegistry } from './postgresMigrations.js';
 
@@ -78,6 +80,8 @@ export const POSTGRES_MIGRATIONS: readonly PostgresMigration[] =
         POSTGRES_WORK_RUN_THINK_MIGRATION,
         POSTGRES_AUTH_SESSION_HARDENING_MIGRATION,
         POSTGRES_SUPERVISOR_PERSISTENCE_MIGRATION,
+        POSTGRES_EXECUTION_FOUNDATION_MIGRATION,
+        POSTGRES_QUALITY_INTELLIGENCE_MIGRATION,
       ].map(migration => Object.freeze({ ...migration }))
     )
   );

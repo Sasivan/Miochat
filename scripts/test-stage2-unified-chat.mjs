@@ -365,7 +365,10 @@ test('2. Auto mode resolves optimal model via Stage 1 intelligence without mutat
     const {
       SupervisorOrchestrationService,
       ModelCapabilityIntelligenceService,
+      defaultCatalogDiscoveryService,
     } = await import(distUrl('services/gateway/index.js'));
+    // Simulate a separate daemon inventory by clearing SWR discovery cache.
+    defaultCatalogDiscoveryService.clear(userA.id);
     const minimalSup = new SupervisorOrchestrationService({
       intelligence: new ModelCapabilityIntelligenceService(),
     });
@@ -376,6 +379,7 @@ test('2. Auto mode resolves optimal model via Stage 1 intelligence without mutat
       supervisor: minimalSup,
     });
     assert.equal(fallbackRoute.selected?.model, 'basic-text:7b');
+    defaultCatalogDiscoveryService.clear(userA.id);
     ollamaService.getModels = async () => [
       { name: 'llama3.2:3b', details: { families: ['llama'] } },
     ];

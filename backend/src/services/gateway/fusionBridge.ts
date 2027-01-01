@@ -28,6 +28,7 @@ import { resolveGatewayAdapterForPlugin } from './chatRouteAdapter.js';
 import { ModelCapabilityRegistry } from './capabilityRegistry.js';
 import {
   classifyProviderError,
+  GatewayProviderError,
   type CapabilityFlag,
   type CapabilityName,
   type NormalizedChatMessage,
@@ -36,6 +37,9 @@ import {
   type NormalizedStreamEvent,
   type ProviderAdapter,
 } from './contract.js';
+import { defaultCatalogDiscoveryService } from './catalogDiscovery.js';
+import { buildDeploymentKey } from './deploymentKey.js';
+import { parseStructuredSupervisorOutput } from './schemas.js';
 import {
   DecisionRoutingService,
   planTask,
@@ -278,7 +282,7 @@ function createOllamaFusionAdapter(userId?: string): ProviderAdapter {
     id: 'ollama',
     protocol: 'openai-compatible',
     async discoverModels() {
-      const models = await listFastOllamaModels();
+      const models = await listCachedOllamaModels(userId ?? '__system__');
       return models.map(entry => ({
         id: entry.id,
         displayName: entry.id,
@@ -394,9 +398,140 @@ function createOllamaFusionAdapter(userId?: string): ProviderAdapter {
     async *streamChat(
       request: NormalizedChatRequest
     ): AsyncIterable<NormalizedStreamEvent> {
-      const res = await this.chat(request, () => undefined);
-      yield { type: 'text', delta: res.content };
-      yield { type: 'done', finishReason: res.finishReason };
+      const started = Date.now();
+      let firstTokenAt: number | undefined;
+      let emittedText = '';
+      let emittedToolCalls = 0;
+      let finishReason: NormalizedChatResponse['finishReason'] = 'unknown';
+
+      const queue: NormalizedStreamEvent[] = [];
+      let streamError: unknown;
+      let done = false;
+      let wake: (() => void) | null = null;
+      const notify = () => {
+        if (wake) {
+          const fn = wake;
+          wake = null;
+          fn();
+        }
+      };
+
+      const streamPromise = ollamaService
+        .generateChatStreamResponse(
+          {
+            model: request.model,
+            messages: toChatMessages(request).map(m => ({
+              role: m.role,
+              content: m.content,
+              ...(m.images ? { images: m.images } : {}),
+            })),
+            stream: true,
+          },
+          chunk => {
+            if (chunk.message?.content) {
+              if (firstTokenAt === undefined) firstTokenAt = Date.now();
+              emittedText += chunk.message.content;
+              queue.push({ type: 'text', delta: chunk.message.content });
+              notify();
+            }
+            const thinkingText = (
+              chunk.message as { thinking?: string } | undefined
+            )?.thinking;
+            if (typeof thinkingText === 'string' && thinkingText) {
+              queue.push({ type: 'reasoning', delta: thinkingText });
+              notify();
+            }
+            const rawToolCalls = Array.isArray(chunk.message?.tool_calls)
+              ? chunk.message.tool_calls
+              : [];
+            for (const [idx, tc] of rawToolCalls.entries()) {
+              const fn = (
+                tc as {
+                  id?: string;
+                  function?: { name?: string; arguments?: unknown };
+                }
+              ).function;
+              const name = fn?.name?.trim();
+              if (!name) continue;
+              emittedToolCalls += 1;
+              queue.push({
+                type: 'tool_call',
+                call: {
+                  id:
+                    typeof (tc as { id?: string }).id === 'string' &&
+                    (tc as { id?: string }).id!.trim()
+                      ? (tc as { id?: string }).id!.trim()
+                      : `ollama-call-${Date.now()}-${idx}`,
+                  name,
+                  arguments:
+                    typeof fn?.arguments === 'string'
+                      ? fn.arguments
+                      : JSON.stringify(fn?.arguments ?? {}),
+                },
+              });
+              notify();
+            }
+            if (chunk.done) {
+              finishReason =
+                emittedToolCalls > 0 ? 'tool_calls' : 'stop';
+            }
+          },
+          err => {
+            streamError = err;
+            done = true;
+            notify();
+          },
+          () => {
+            done = true;
+            notify();
+          },
+          request.signal,
+          userId ? { userId } : undefined
+        )
+        .catch(err => {
+          streamError = err;
+          done = true;
+          notify();
+        });
+
+      while (!done || queue.length > 0) {
+        if (queue.length === 0) {
+          await new Promise<void>(resolve => {
+            wake = resolve;
+          });
+          continue;
+        }
+        const ev = queue.shift()!;
+        yield ev;
+      }
+      await streamPromise;
+
+      if (streamError) {
+        throw classifyProviderError(streamError, {
+          providerId: 'ollama',
+          model: request.model,
+        });
+      }
+      if (!emittedText.trim() && emittedToolCalls === 0) {
+        throw new GatewayProviderError({
+          category: 'empty_output',
+          providerId: 'ollama',
+          model: request.model,
+          retryable: true,
+          modelScoped: true,
+          message: `Ollama model "${request.model}" returned an empty response.`,
+        });
+      }
+      yield {
+        type: 'done',
+        finishReason: finishReason === 'unknown' ? 'stop' : finishReason,
+        providerMetadata: {
+          latencyMs: Math.max(0, Date.now() - started),
+          ...(firstTokenAt !== undefined
+            ? { ttftMs: Math.max(0, firstTokenAt - started) }
+            : {}),
+        },
+      };
     },
   };
 }
@@ -476,9 +611,96 @@ function createPluginBridgeAdapter(
     async *streamChat(
       request: NormalizedChatRequest
     ): AsyncIterable<NormalizedStreamEvent> {
-      const res = await this.chat(request, () => undefined);
-      yield { type: 'text', delta: res.content };
-      yield { type: 'done', finishReason: res.finishReason };
+      const started = Date.now();
+      let firstTokenAt: number | undefined;
+      let emittedText = '';
+      let emittedToolCalls = 0;
+      let latestUsage: NormalizedChatResponse['usage'];
+
+      try {
+        for await (const chunk of pluginService.executePluginStreamRequest(
+          request.model,
+          toChatMessages(request),
+          {
+            ...(request.temperature !== undefined
+              ? { temperature: request.temperature }
+              : {}),
+            ...(request.maxTokens !== undefined
+              ? { num_predict: request.maxTokens }
+              : {}),
+            ...(request.tools?.length
+              ? {
+                  tools: request.tools.map(t => ({
+                    name: t.name,
+                    ...(t.description ? { description: t.description } : {}),
+                    ...(t.parameters ? { parameters: t.parameters } : {}),
+                  })),
+                }
+              : {}),
+          },
+          userId,
+          plugin.id,
+          request.signal
+        )) {
+          if (chunk.type === 'content' && chunk.content) {
+            if (firstTokenAt === undefined) firstTokenAt = Date.now();
+            emittedText += chunk.content;
+            yield { type: 'text', delta: chunk.content };
+          } else if (chunk.type === 'reasoning' && chunk.content) {
+            yield { type: 'reasoning', delta: chunk.content };
+          } else if (chunk.type === 'tool_call' && chunk.toolCall) {
+            emittedToolCalls += 1;
+            yield {
+              type: 'tool_call',
+              call: {
+                id: chunk.toolCall.id || `${plugin.id}-call-${emittedToolCalls}`,
+                name: chunk.toolCall.name,
+                arguments:
+                  typeof chunk.toolCall.arguments === 'string'
+                    ? chunk.toolCall.arguments
+                    : JSON.stringify(chunk.toolCall.arguments ?? {}),
+              },
+            };
+          } else if (chunk.type === 'usage' && chunk.usage) {
+            latestUsage = {
+              promptTokens: chunk.usage.promptTokens,
+              completionTokens: chunk.usage.completionTokens,
+              totalTokens:
+                (chunk.usage.promptTokens ?? 0) +
+                (chunk.usage.completionTokens ?? 0),
+            };
+            yield { type: 'usage', usage: latestUsage };
+          }
+        }
+      } catch (err) {
+        throw classifyProviderError(err, {
+          providerId: plugin.id,
+          model: request.model,
+        });
+      }
+
+      if (!emittedText.trim() && emittedToolCalls === 0) {
+        throw new GatewayProviderError({
+          category: 'empty_output',
+          providerId: plugin.id,
+          model: request.model,
+          retryable: true,
+          modelScoped: true,
+          message: `Provider "${plugin.id}" model "${request.model}" returned an empty stream.`,
+        });
+      }
+
+      yield {
+        type: 'done',
+        finishReason: emittedToolCalls > 0 ? 'tool_calls' : 'stop',
+        ...(latestUsage ? { usage: latestUsage } : {}),
+        providerMetadata: {
+          latencyMs: Math.max(0, Date.now() - started),
+          ...(firstTokenAt !== undefined
+            ? { ttftMs: Math.max(0, firstTokenAt - started) }
+            : {}),
+        },
+      };
     },
   };
 }
@@ -502,33 +724,43 @@ const OLLAMA_VISION_FAMILIES = new Set([
   'vision',
 ]);
 
-async function listFastOllamaModels(): Promise<DiscoveredOllamaEntry[]> {
-  try {
-    const models = await Promise.race([
-      ollamaService.getModels().catch(() => []),
-      new Promise<never[]>(resolve => setTimeout(() => resolve([]), 350)),
-    ]);
-    if (!Array.isArray(models)) return [];
-    const entries: DiscoveredOllamaEntry[] = [];
-    const seen = new Set<string>();
-    for (const m of models) {
-      const id = typeof m?.name === 'string' ? m.name.trim() : '';
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      const rawFamilies = Array.isArray(m?.details?.families)
-        ? m.details.families
-        : [];
-      const families = rawFamilies
-        .filter((f): f is string => typeof f === 'string')
-        .map(f => f.trim().toLowerCase())
-        .filter(Boolean);
-      const supportsVision = families.some(f => OLLAMA_VISION_FAMILIES.has(f));
-      entries.push({ id, families, supportsVision });
+async function listCachedOllamaModels(
+  userId: string,
+  options?: { forceRefresh?: boolean }
+): Promise<DiscoveredOllamaEntry[]> {
+  const discovery = await defaultCatalogDiscoveryService.getModels<DiscoveredOllamaEntry>(
+    userId,
+    {
+      providerId: 'ollama',
+      timeoutMs: 4_000,
+      staleAfterMs: 30_000,
+      ...(options?.forceRefresh ? { forceRefresh: true } : {}),
+      discover: async () => {
+        const models = await ollamaService.getModels();
+        if (!Array.isArray(models)) return [];
+        const entries: DiscoveredOllamaEntry[] = [];
+        const seen = new Set<string>();
+        for (const m of models) {
+          const id = typeof m?.name === 'string' ? m.name.trim() : '';
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          const rawFamilies = Array.isArray(m?.details?.families)
+            ? m.details.families
+            : [];
+          const families = rawFamilies
+            .filter((f): f is string => typeof f === 'string')
+            .map(f => f.trim().toLowerCase())
+            .filter(Boolean);
+          const supportsVision = families.some(f =>
+            OLLAMA_VISION_FAMILIES.has(f)
+          );
+          entries.push({ id, families, supportsVision });
+        }
+        return entries;
+      },
     }
-    return entries;
-  } catch {
-    return [];
-  }
+  );
+  return discovery.models;
 }
 
 function mapPricingClassification(plugin: Plugin) {
@@ -589,11 +821,11 @@ async function syncPluginsAndOllamaInto(
   userId: string,
   intelligence: ModelCapabilityIntelligenceService,
   supervisor: SupervisorOrchestrationService,
-  options: { includeInactive: boolean; pruneStale: boolean }
+  options: { includeInactive: boolean; pruneStale: boolean; forceRefresh?: boolean }
 ): Promise<CatalogRefreshSummary> {
   const [plugins, ollamaModels] = await Promise.all([
     pluginService.getAllPlugins(userId),
-    listFastOllamaModels(),
+    listCachedOllamaModels(userId, { forceRefresh: options.forceRefresh }),
   ]);
 
   let providersSynced = 0;
@@ -861,6 +1093,7 @@ export async function refreshModelCatalogForUser(
   return syncPluginsAndOllamaInto(userId, supervisor.intelligence, supervisor, {
     includeInactive: true,
     pruneStale: true,
+    forceRefresh: options?.forceRefresh !== false,
   });
 }
 
@@ -1093,18 +1326,61 @@ export function createAuthorizedSupervisorInvoker(
           continue;
         }
 
-        return {
-          content: res.content,
+        if (!res.content.trim() && !(res.toolCalls && res.toolCalls.length > 0)) {
+          throw new GatewayProviderError({
+            category: 'empty_output',
+            providerId,
+            model: modelId,
+            retryable: true,
+            modelScoped: true,
+            message: `Deployment "${buildDeploymentKey(providerId, modelId)}" returned an empty response.`,
+          });
+        }
+
+        const usageSummary = hasUsage
+          ? {
+              promptTokens: totalPromptTokens,
+              completionTokens: totalCompletionTokens,
+              totalTokens,
+            }
+          : undefined;
+
+        const isStructuredStage =
+          input.role === 'supervisor' &&
+          (input.systemInstruction.includes('PLAN_STAGE') ||
+            input.systemInstruction.includes('DECOMPOSE_STAGE') ||
+            input.systemInstruction.includes('REVIEW_STAGE'));
+
+        const parsedStructured = parseStructuredSupervisorOutput({
+          rawContent: res.content,
+          role: input.role,
+          requireStructured: false,
           evidence: evidence.slice(0, 20),
-          ...(hasUsage
-            ? {
-                usage: {
-                  promptTokens: totalPromptTokens,
-                  completionTokens: totalCompletionTokens,
-                  totalTokens,
-                },
-              }
+          usage: usageSummary,
+        });
+
+        if (isStructuredStage && !parsedStructured.ok) {
+          evidence.push(`structured_validation_error=${parsedStructured.error}`);
+        }
+
+        const validated = parsedStructured.ok ? parsedStructured.output : undefined;
+        return {
+          content: validated?.content ?? res.content,
+          ...(validated?.summary ? { summary: validated.summary } : {}),
+          evidence: (validated?.evidence ?? evidence).slice(0, 20),
+          ...(validated?.reviewDecision
+            ? { reviewDecision: validated.reviewDecision }
             : {}),
+          ...(validated?.reviewIssues?.length
+            ? { reviewIssues: validated.reviewIssues }
+            : {}),
+          ...(validated?.subtasks?.length
+            ? { subtasks: validated.subtasks }
+            : {}),
+          ...(validated?.correctionTargetTaskIds?.length
+            ? { correctionTargetTaskIds: validated.correctionTargetTaskIds }
+            : {}),
+          ...(usageSummary ? { usage: usageSummary } : {}),
         };
       }
       throw new Error('Supervisor tool loop exhausted maximum rounds.');

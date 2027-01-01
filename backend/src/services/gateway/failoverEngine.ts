@@ -160,6 +160,15 @@ export function classifyFailoverAction(
         allowRetrySame: false,
         allowBackup: true,
       };
+    case 'empty_output':
+      return {
+        action: 'failover_backup',
+        shouldQuarantineCredential: false,
+        shouldApplyCooldown: true,
+        cooldownFallbackMs: 8_000,
+        allowRetrySame: false,
+        allowBackup: true,
+      };
     case 'server':
     case 'network':
       return {

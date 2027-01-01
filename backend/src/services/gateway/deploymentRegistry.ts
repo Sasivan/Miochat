@@ -16,6 +16,7 @@
  */
 
 import type { CapabilityName } from './contract.js';
+import { evaluateCapability } from './capabilityContract.js';
 import {
   type CapabilityEvidenceRecord,
   type ModelCapabilityRecord,
@@ -681,54 +682,68 @@ export function matchesCapability(
   capability: CapabilityName | 'image_out' | 'embedding'
 ): boolean {
   const c = deployment.capabilities;
-  switch (capability) {
-    case 'text':
-      return true;
-    case 'vision':
-      if (c.vision?.supported === false) return false;
-      return (
-        c.vision?.supported === true ||
-        Boolean(c.inputModalities?.includes('image'))
-      );
-    case 'audio_in':
-      if (c.audioIn?.supported === false) return false;
-      return (
-        c.audioIn?.supported === true ||
-        Boolean(c.inputModalities?.includes('audio'))
-      );
-    case 'audio_out':
-      if (c.audioOut?.supported === false) return false;
-      return (
-        c.audioOut?.supported === true ||
-        Boolean(c.outputModalities?.includes('audio'))
-      );
-    case 'video_in':
-      if (c.videoIn?.supported === false) return false;
-      return (
-        c.videoIn?.supported === true ||
-        Boolean(c.inputModalities?.includes('video'))
-      );
-    case 'tools':
-      return c.tools?.supported === true;
-    case 'structured_output':
-      return c.structuredOutput?.supported === true;
-    case 'streaming':
-      return c.streaming?.supported === true;
-    case 'reasoning':
-      return c.reasoning?.supported === true;
-    case 'coding':
-      if (c.coding?.supported === true) return true;
-      if (c.coding?.supported === false) return false;
-      return /coder|codex|code|devstral|starcoder/i.test(
-        deployment.providerModelId
-      );
-    case 'image_out':
-      return (
-        c.imageOutput === true || Boolean(c.outputModalities?.includes('image'))
-      );
-    case 'embedding':
-      return c.embeddings === true || /embed/i.test(deployment.providerModelId);
+  if (capability === 'text') return true;
+  if (capability === 'embedding') {
+    return c.embeddings === true || /embed/i.test(deployment.providerModelId);
   }
+  const toFlag = (
+    rec:
+      | { supported: boolean | null; status: string; note?: string }
+      | null
+      | undefined
+  ) => {
+    if (!rec) return undefined;
+    const evidence =
+      rec.status === 'verified'
+        ? 'verified'
+        : rec.status === 'provider_declared'
+          ? 'provider_declared'
+          : rec.status === 'unsupported'
+            ? 'unsupported'
+            : 'unknown';
+    return {
+      supported: rec.supported,
+      evidence: evidence as
+        | 'unknown'
+        | 'provider_declared'
+        | 'unsupported'
+        | 'verified',
+      ...(rec.note ? { notes: rec.note } : {}),
+    };
+  };
+  const ev = evaluateCapability(
+    {
+      providerId: deployment.providerId,
+      modelId: deployment.providerModelId,
+      modelInputModalities: c.inputModalities,
+      modelOutputModalities: c.outputModalities,
+      evidenceFlags: {
+        vision: toFlag(c.vision),
+        audio_in: toFlag(c.audioIn),
+        audio_out: toFlag(c.audioOut),
+        video_in: toFlag(c.videoIn),
+        tools: toFlag(c.tools),
+        structured_output: toFlag(c.structuredOutput),
+        streaming: toFlag(c.streaming),
+        reasoning: toFlag(c.reasoning),
+        coding: toFlag(c.coding),
+      },
+      providerCapabilities: {
+        image_out: c.imageOutput === null ? undefined : c.imageOutput,
+        embedding: c.embeddings === null ? undefined : c.embeddings,
+      },
+    },
+    capability
+  );
+  if (ev.state === 'SUPPORTED') return true;
+  if (ev.state === 'UNSUPPORTED') return false;
+  // Preserve legacy coding heuristic only as a last resort when metadata is UNKNOWN.
+  if (capability === 'coding') {
+    return /coder|codex|code|devstral|starcoder/i.test(
+      deployment.providerModelId
+    );
+  }
+  return false;
 }
 
 export function deploymentSatisfiesRequirements(

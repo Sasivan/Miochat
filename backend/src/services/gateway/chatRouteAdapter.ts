@@ -30,6 +30,7 @@ import {
   type GatewayTurnInput,
 } from './chatBridge.js';
 import { ModelCapabilityRegistry } from './capabilityRegistry.js';
+import { evaluateAllCapabilities } from './capabilityContract.js';
 import {
   GatewayProviderError,
   sanitizeErrorMessage,
@@ -207,24 +208,61 @@ function buildCapabilityRegistryForPlugin(
 ): ModelCapabilityRegistry {
   const registry = new ModelCapabilityRegistry();
   const caps = (plugin.capabilities ?? {}) as Record<string, unknown>;
-  const hasVision = Boolean(caps.vision);
-  const hasTools = Boolean(caps.tools);
-  const isReasoning = Boolean(plugin.model_reasoning?.[model]);
+  const perModel = plugin.model_capabilities?.[model];
+  const modalities = Array.isArray(plugin.modalities)
+    ? plugin.modalities.filter((m): m is string => typeof m === 'string')
+    : undefined;
+  const evaluated = evaluateAllCapabilities({
+    providerId: plugin.id,
+    modelId: model,
+    providerModalities: modalities,
+    providerCapabilities: {
+      vision: typeof caps.vision === 'boolean' ? caps.vision : undefined,
+      tools:
+        typeof plugin.supports_tools === 'boolean'
+          ? plugin.supports_tools
+          : typeof caps.tools === 'boolean'
+            ? caps.tools
+            : undefined,
+      structured_output:
+        typeof plugin.supports_structured_output === 'boolean'
+          ? plugin.supports_structured_output
+          : undefined,
+    },
+    modelCapabilities: perModel
+      ? {
+          vision: perModel.vision,
+          reasoning: perModel.reasoning,
+          coding: perModel.coding,
+        }
+      : undefined,
+    modelReasoningFlag: Boolean(plugin.model_reasoning?.[model]),
+  });
+
+  const toFlag = (cap: keyof typeof evaluated) => {
+    const res = evaluated[cap];
+    if (res.state === 'SUPPORTED') {
+      return { supported: true, evidence: res.evidence, notes: res.notes };
+    }
+    if (res.state === 'UNSUPPORTED') {
+      return { supported: false, evidence: 'unsupported' as const, notes: res.notes };
+    }
+    return undefined;
+  };
+
   registry.registerManualModel({
     providerId: plugin.id,
     modelId: model,
     capabilities: {
       text: { supported: true, evidence: 'provider_declared' },
       streaming: { supported: true, evidence: 'provider_declared' },
-      ...(isReasoning
-        ? { reasoning: { supported: true, evidence: 'provider_declared' } }
+      ...(toFlag('reasoning') ? { reasoning: toFlag('reasoning') } : {}),
+      ...(toFlag('vision') ? { vision: toFlag('vision') } : {}),
+      ...(toFlag('tools') ? { tools: toFlag('tools') } : {}),
+      ...(toFlag('structured_output')
+        ? { structured_output: toFlag('structured_output') }
         : {}),
-      ...(hasVision
-        ? { vision: { supported: true, evidence: 'provider_declared' } }
-        : {}),
-      ...(hasTools
-        ? { tools: { supported: true, evidence: 'provider_declared' } }
-        : {}),
+      ...(toFlag('coding') ? { coding: toFlag('coding') } : {}),
     },
   });
   return registry;

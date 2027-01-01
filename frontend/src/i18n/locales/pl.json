@@ -822,7 +822,8 @@
         "insight": "Insight",
         "files": "Files",
         "terminal": "Terminal",
-        "browser": "Browser"
+        "browser": "Browser",
+        "history": "History"
       },
       "modes": {
         "direct": "Direct",
@@ -842,7 +843,10 @@
         "configuredRoles": "Configured roles",
         "eligibleModels": "Eligible deployments",
         "unavailableModels": "Unavailable deployments",
-        "totalDeployments": "Total registered deployments"
+        "totalDeployments": "Total registered deployments",
+        "ttft": "TTFT",
+        "usage": "Usage",
+        "consensus": "Consensus"
       },
       "sections": {
         "overview": "Execution overview",
@@ -893,6 +897,14 @@
         "judgeEvaluation": "Judge evaluation",
         "synthesis": "Synthesis",
         "finalOutput": "Final output"
+      },
+      "synthesisPartialDisclosure": "Synthesis failed; showing partial drafts",
+      "toolMenu": {
+        "title": "Workspace tools",
+        "terminalBash": "New Terminal (Bash)",
+        "terminalWindows": "New Terminal (Shell)",
+        "newBrowser": "New Browser Tab",
+        "newMarkdown": "New Markdown File"
       }
     }
   },
@@ -2803,7 +2815,16 @@
     "user": "Użytkownik",
     "feedbackFailed": "Nie udało się zapisać twojej opinii",
     "openImage": "Otwórz obraz {{number}}",
-    "uploadedImageAlt": "Przesłany obraz {{number}}"
+    "uploadedImageAlt": "Przesłany obraz {{number}}",
+    "negativeReasons": {
+      "incorrect_answer": "Incorrect answer",
+      "poor_reasoning": "Poor reasoning",
+      "failed_execution": "Failed execution",
+      "wrong_model": "Wrong model",
+      "slow_response": "Slow response",
+      "incomplete_answer": "Incomplete answer",
+      "other": "Other"
+    }
   },
   "imageGallery": {
     "title": "Galeria obrazów",

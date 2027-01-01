@@ -31,6 +31,14 @@ export type WorkRuntimeToolName =
   | 'java'
   | 'javac'
   | 'mvn'
+  | 'gcc'
+  | 'g++'
+  | 'clang'
+  | 'go'
+  | 'rustc'
+  | 'cargo'
+  | 'php'
+  | 'ruby'
   | 'git'
   | 'docker'
   | 'bash';
@@ -65,6 +73,14 @@ const TOOL_SPECS: ReadonlyArray<{
   { name: 'java', command: 'java', args: ['-version'] },
   { name: 'javac', command: 'javac', args: ['-version'] },
   { name: 'mvn', command: 'mvn', args: ['--version'] },
+  { name: 'gcc', command: 'gcc', args: ['--version'] },
+  { name: 'g++', command: 'g++', args: ['--version'] },
+  { name: 'clang', command: 'clang', args: ['--version'] },
+  { name: 'go', command: 'go', args: ['version'] },
+  { name: 'rustc', command: 'rustc', args: ['--version'] },
+  { name: 'cargo', command: 'cargo', args: ['--version'] },
+  { name: 'php', command: 'php', args: ['--version'] },
+  { name: 'ruby', command: 'ruby', args: ['--version'] },
   { name: 'git', command: 'git', args: ['--version'] },
   { name: 'docker', command: 'docker', args: ['--version'] },
   { name: 'bash', command: 'bash', args: ['--version'] },
@@ -156,4 +172,118 @@ export function formatToolchainSummaryForPrompt(
     `Available runtimes: ${available.length > 0 ? available.join(', ') : 'none'}`,
     `Unavailable runtimes (not installed on host): ${unavailable.length > 0 ? unavailable.join(', ') : 'none'}`,
   ].join('\n');
+}
+
+export type LanguageReadinessStatus = 'ready' | 'partial' | 'missing';
+
+export interface LanguageReadinessEntry {
+  language: string;
+  label: string;
+  status: LanguageReadinessStatus;
+  detectedTools: WorkRuntimeToolName[];
+  missingTools: WorkRuntimeToolName[];
+  setupNote: string;
+}
+
+const LANGUAGE_SPECS: ReadonlyArray<{
+  language: string;
+  label: string;
+  primaryAny: WorkRuntimeToolName[];
+  recommended: WorkRuntimeToolName[];
+  installHint: string;
+}> = [
+  {
+    language: 'python',
+    label: 'Python',
+    primaryAny: ['python3', 'python'],
+    recommended: ['python3', 'pip3'],
+    installHint:
+      'System Python/pip installation requires administrator permission.',
+  },
+  {
+    language: 'javascript',
+    label: 'JavaScript / TypeScript',
+    primaryAny: ['node'],
+    recommended: ['node', 'npm', 'npx', 'tsc'],
+    installHint:
+      'Node.js is used for JS/TS execution; install missing toolchain packages explicitly.',
+  },
+  {
+    language: 'java',
+    label: 'Java',
+    primaryAny: ['java'],
+    recommended: ['java', 'javac', 'mvn'],
+    installHint: 'JDK/Maven installation requires administrator permission.',
+  },
+  {
+    language: 'c_cpp',
+    label: 'C / C++',
+    primaryAny: ['gcc', 'g++', 'clang'],
+    recommended: ['gcc', 'g++'],
+    installHint:
+      'Compiler toolchain installation requires administrator permission.',
+  },
+  {
+    language: 'go',
+    label: 'Go',
+    primaryAny: ['go'],
+    recommended: ['go'],
+    installHint: 'Go toolchain installation requires administrator permission.',
+  },
+  {
+    language: 'rust',
+    label: 'Rust',
+    primaryAny: ['rustc'],
+    recommended: ['rustc', 'cargo'],
+    installHint:
+      'Install Rust explicitly via rustup; system-wide installs require admin permission.',
+  },
+  {
+    language: 'php',
+    label: 'PHP',
+    primaryAny: ['php'],
+    recommended: ['php'],
+    installHint: 'PHP installation requires administrator permission.',
+  },
+  {
+    language: 'ruby',
+    label: 'Ruby',
+    primaryAny: ['ruby'],
+    recommended: ['ruby'],
+    installHint: 'Ruby installation requires administrator permission.',
+  },
+];
+
+export function buildLanguageReadinessMatrix(
+  report: WorkRuntimeToolchainReport
+): LanguageReadinessEntry[] {
+  return LANGUAGE_SPECS.map(spec => {
+    const allChecks = Array.from(
+      new Set<WorkRuntimeToolName>([...spec.primaryAny, ...spec.recommended])
+    );
+    const detectedTools = allChecks.filter(t => report.tools[t]?.installed);
+    const missingTools = spec.recommended.filter(
+      t => !report.tools[t]?.installed
+    );
+    const hasPrimary = spec.primaryAny.some(t => report.tools[t]?.installed);
+    const hasAllRecommended = missingTools.length === 0;
+    const status: LanguageReadinessStatus = !hasPrimary
+      ? 'missing'
+      : hasAllRecommended
+        ? 'ready'
+        : 'partial';
+    return {
+      language: spec.language,
+      label: spec.label,
+      status,
+      detectedTools,
+      missingTools,
+      setupNote:
+        status === 'ready'
+          ? 'Ready to execute.'
+          : status === 'partial'
+            ? `Available with limited tooling (missing: ${missingTools.join(', ')}). ${spec.installHint}`
+            : `Not installed on host. ${spec.installHint}`,
+    };
+  });
 }

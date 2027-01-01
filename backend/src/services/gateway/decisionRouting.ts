@@ -17,12 +17,12 @@
 
 import type { CapabilityName, ProviderErrorCategory } from './contract.js';
 import {
-  isConfirmedSupported,
   type ModelCapabilityIntelligenceService,
   type ModelCapabilityRecord,
   type TaskCategory,
 } from './modelIntelligence.js';
 import { ExplainableRouter } from './router.js';
+import { evaluateCapability } from './capabilityContract.js';
 
 export type DecisionRoutingMode =
   | 'manual'
@@ -572,10 +572,26 @@ export class DecisionRoutingService {
         }
         for (const cap of required) {
           const ev = selected.capabilities[cap];
-          if (!isConfirmedSupported(ev)) {
+          const evaluated = evaluateCapability(
+            {
+              providerId: selected.providerId,
+              modelId: selected.modelId,
+              evidenceFlags: {
+                [cap]: ev
+                  ? {
+                      supported: ev.supported,
+                      evidence: ev.status,
+                      notes: ev.provenance,
+                    }
+                  : undefined,
+              },
+            },
+            cap
+          );
+          if (evaluated.state !== 'SUPPORTED') {
             incompatible.push(cap);
             warnings.push(
-              `Manual model "${selected.key}" has ${ev?.status ?? 'unknown'} capability status for "${cap}".`
+              `Manual model "${selected.key}" has ${evaluated.state} capability status for "${cap}".`
             );
           }
         }
@@ -652,13 +668,30 @@ export class DecisionRoutingService {
         });
         continue;
       }
-      const unconfirmed = required.filter(
-        cap => !isConfirmedSupported(rec.capabilities[cap])
-      );
+      const unconfirmed = required.filter(cap => {
+        const ev = rec.capabilities[cap];
+        const evaluated = evaluateCapability(
+          {
+            providerId: rec.providerId,
+            modelId: rec.modelId,
+            evidenceFlags: {
+              [cap]: ev
+                ? {
+                    supported: ev.supported,
+                    evidence: ev.status,
+                    notes: ev.provenance,
+                  }
+                : undefined,
+            },
+          },
+          cap
+        );
+        return evaluated.state !== 'SUPPORTED';
+      });
       if (unconfirmed.length > 0) {
         excluded.push({
           key: rec.key,
-          reason: `Lacks confirmed (verified/provider_declared) support for: ${unconfirmed.join(', ')}.`,
+          reason: `Lacks SUPPORTED capability evidence for: ${unconfirmed.join(', ')}.`,
         });
         continue;
       }

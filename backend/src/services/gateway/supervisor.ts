@@ -31,10 +31,17 @@ import {
 import { ModelCapabilityIntelligenceService } from './modelIntelligence.js';
 import { ModelRoleRegistry } from './modelRoles.js';
 import { ExplainableRouter } from './router.js';
+import { createDefaultModelHealthStore } from './modelHealthStore.js';
 import {
   createDefaultSupervisorPersistenceStore,
   type SupervisorPersistenceStore,
 } from './supervisorPersistence.js';
+import {
+  compareFusionProposals,
+  FUSION_DEFAULT_PROPOSER_COUNT,
+  type FusionConsensusStatus,
+  selectDiverseProposers,
+} from './fusionAnalysis.js';
 
 export const SUPERVISOR_LIMITS = Object.freeze({
   defaultMaxConcurrency: 5 as const,
@@ -151,6 +158,14 @@ export interface FusionIntegrationReport {
     | 'skipped_cancelled'
     | 'failed';
   verificationNotes: string[];
+  consensusStatus?: FusionConsensusStatus;
+  contradictionsDetected?: boolean;
+  missingInformation?: string[];
+  synthesisStatus?: 'completed' | 'failed' | 'skipped' | 'cancelled';
+  synthesizerDeploymentKey?: string | null;
+  judgeDeploymentKey?: string | null;
+  proposerDeploymentKeys?: string[];
+  proposerCount?: number;
 }
 
 export interface SupervisorExecutionRecord {
@@ -289,6 +304,7 @@ export interface FusionOrchestrateInput {
   supervisorBackupKeys?: string[];
   workerPoolKeys?: string[];
   subtasks?: DecomposedSubtaskSpec[];
+  proposerCount?: number;
   maxConcurrency?: number;
   allowExtendedConcurrency?: boolean;
   maxTotalTimeoutMs?: number;
@@ -606,6 +622,24 @@ function buildIntegrationReport(
     );
   }
 
+  const comparison = compareFusionProposals(
+    completed.map(w => ({
+      taskId: w.taskId,
+      deploymentKey: w.actualDeploymentKey ?? w.selectedDeploymentKey,
+      output: w.output ?? '',
+    }))
+  );
+  for (const ag of comparison.agreements) {
+    if (!agreements.includes(ag) && agreements.length < 8) {
+      agreements.push(ag);
+    }
+  }
+  for (const c of comparison.contradictions) {
+    if (!contradictions.includes(c)) {
+      contradictions.push(c);
+    }
+  }
+
   const verificationNotes: string[] = [];
   let verificationOutcome: FusionIntegrationReport['verificationOutcome'];
   if (cancelled) {
@@ -639,6 +673,9 @@ function buildIntegrationReport(
     );
   }
 
+  const consensusStatus: FusionConsensusStatus =
+    contradictions.length > 0 ? 'contradictory' : comparison.consensusStatus;
+
   return {
     individualOutputs: workers.map(w => ({
       taskId: w.taskId,
@@ -660,6 +697,13 @@ function buildIntegrationReport(
     integratedResult: null,
     verificationOutcome,
     verificationNotes,
+    consensusStatus,
+    contradictionsDetected: contradictions.length > 0,
+    missingInformation: comparison.missingInformation,
+    proposerCount: workers.length,
+    proposerDeploymentKeys: workers
+      .map(w => w.actualDeploymentKey ?? w.selectedDeploymentKey)
+      .filter((k): k is string => Boolean(k)),
   };
 }
 
@@ -1869,8 +1913,18 @@ export class SupervisorOrchestrationService {
     const maxConcCap = input.allowExtendedConcurrency
       ? SUPERVISOR_LIMITS.hardMaxConcurrency
       : SUPERVISOR_LIMITS.defaultMaxConcurrency;
+    const proposerCount = clampInt(
+      input.proposerCount ??
+        input.subtasks?.length ??
+        FUSION_DEFAULT_PROPOSER_COUNT,
+      1,
+      SUPERVISOR_LIMITS.maxSubtasks
+    );
     const maxConcurrency = clampInt(
-      input.maxConcurrency ?? SUPERVISOR_LIMITS.defaultMaxConcurrency,
+      input.maxConcurrency ??
+        (input.subtasks?.length
+          ? SUPERVISOR_LIMITS.defaultMaxConcurrency
+          : proposerCount),
       1,
       maxConcCap
     );
@@ -1983,8 +2037,7 @@ export class SupervisorOrchestrationService {
       });
 
       const desiredSubtasks = Math.min(
-        input.subtasks?.length ??
-          Math.max(2, Math.min(maxConcurrency, workerPool.length || 3)),
+        input.subtasks?.length ?? proposerCount,
         SUPERVISOR_LIMITS.maxSubtasks
       );
 
@@ -2104,6 +2157,23 @@ export class SupervisorOrchestrationService {
       }
       if (hasImages) {
         subtaskSpecs = ensureVisionSubtaskCoverage(subtaskSpecs);
+      }
+
+      // Select diverse proposer deployments across providers/families when
+      // callers do not pin explicit workerPoolKeys or per-subtask preferences.
+      if (!input.workerPoolKeys?.length) {
+        const diverseProposers = selectDiverseProposers(
+          workerPool,
+          subtaskSpecs.length
+        );
+        subtaskSpecs = subtaskSpecs.map((spec, idx) =>
+          spec.preferredDeploymentKey || !diverseProposers[idx]
+            ? spec
+            : {
+                ...spec,
+                preferredDeploymentKey: diverseProposers[idx].deploymentKey,
+              }
+        );
       }
 
       record.workers = subtaskSpecs.map((spec, idx) => {
@@ -2252,13 +2322,20 @@ export class SupervisorOrchestrationService {
               workerRec.taskId,
               workerRes.actualDeploymentKey
             );
-            workerRec.status = 'completed';
-            workerRec.output = validated.content;
-            workerRec.summary = validated.summary;
-            workerRec.evidence = validated.evidence;
-            if (validated.untrustedInjectionSuspected) {
-              workerRec.untrustedInjectionSuspected = true;
-              workerRec.untrustedFlags = validated.untrustedFlags;
+            if (!validated.content.trim()) {
+              workerRec.status = 'failed';
+              workerRec.errors.push(
+                'Empty or whitespace-only proposer output rejected.'
+              );
+            } else {
+              workerRec.status = 'completed';
+              workerRec.output = validated.content;
+              workerRec.summary = validated.summary;
+              workerRec.evidence = validated.evidence;
+              if (validated.untrustedInjectionSuspected) {
+                workerRec.untrustedInjectionSuspected = true;
+                workerRec.untrustedFlags = validated.untrustedFlags;
+              }
             }
           } else if (workerRes.cancelled) {
             workerRec.status = 'cancelled';
@@ -2304,7 +2381,14 @@ export class SupervisorOrchestrationService {
         w => w.status === 'completed'
       );
 
-      if (input.includeJudge && completedWorkers.length >= 2) {
+      const shouldRunJudge =
+        completedWorkers.length >= 2 &&
+        (input.includeJudge === true ||
+          (input.includeJudge !== false &&
+            (integration.contradictionsDetected === true ||
+              (integration.missingInformation?.length ?? 0) > 0)));
+
+      if (shouldRunJudge) {
         this.saveCheckpoint(record, 'verifying', userId);
         const judgePool = this.resolveOrderedPool(
           userId,
@@ -2356,6 +2440,7 @@ export class SupervisorOrchestrationService {
                       (judgeRes.value.usage.completionTokens ?? 0)),
               };
             }
+            integration.judgeDeploymentKey = judgeRes.actualDeploymentKey;
             integration.verificationNotes.push(
               `Judge (${judgeRes.actualDeploymentKey}): ${judgeRes.value.summary ?? summarizeOutput(judgeRes.value.content)}`
             );
@@ -2363,7 +2448,10 @@ export class SupervisorOrchestrationService {
         }
       }
 
-      if (input.includeSynthesis !== false && completedWorkers.length > 0) {
+      let synthesisFailed = false;
+      if (input.includeSynthesis === false) {
+        integration.synthesisStatus = 'skipped';
+      } else if (completedWorkers.length > 0) {
         this.saveCheckpoint(record, 'integrating', userId);
         const synthPool = this.resolveOrderedPool(
           userId,
@@ -2401,7 +2489,11 @@ export class SupervisorOrchestrationService {
                   : {}),
               }),
           });
-          if (synthRes.ok && synthRes.value) {
+          if (
+            synthRes.ok &&
+            synthRes.value &&
+            synthRes.value.content.trim().length > 0
+          ) {
             if (synthRes.value.usage) {
               record.usage = {
                 promptTokens:
@@ -2417,11 +2509,28 @@ export class SupervisorOrchestrationService {
                       (synthRes.value.usage.completionTokens ?? 0)),
               };
             }
+            integration.synthesisStatus = 'completed';
+            integration.synthesizerDeploymentKey = synthRes.actualDeploymentKey;
             integration.integratedResult = synthRes.value.content;
             record.finalOutput = synthRes.value.content;
           } else if (synthRes.cancelled) {
+            integration.synthesisStatus = 'cancelled';
             record.status = 'cancelled';
+          } else {
+            synthesisFailed = true;
+            integration.synthesisStatus = 'failed';
+            integration.synthesizerDeploymentKey =
+              synthRes.actualDeploymentKey ?? null;
+            integration.verificationNotes.push(
+              'Synthesis failed or returned empty output; returning usable partial proposer drafts with explicit disclosure.'
+            );
           }
+        } else {
+          synthesisFailed = true;
+          integration.synthesisStatus = 'failed';
+          integration.verificationNotes.push(
+            'No synthesizer model was eligible; returning usable partial proposer drafts with explicit disclosure.'
+          );
         }
       }
 
@@ -2433,6 +2542,13 @@ export class SupervisorOrchestrationService {
         record.stoppingReason = 'All worker subtasks failed.';
         const firstWorkerErr = record.workers.flatMap(w => w.errors)[0];
         if (firstWorkerErr) record.error = firstWorkerErr;
+      } else if (synthesisFailed) {
+        record.status = 'partial_completed';
+        record.stoppingReason =
+          'Synthesis failed; usable partial proposer drafts are preserved below.';
+        if (integration.verificationOutcome === 'verified') {
+          integration.verificationOutcome = 'partial_with_gaps';
+        }
       } else if (integration.failedOrIncompleteSubtasks.length > 0) {
         record.status = 'partial_completed';
         record.stoppingReason = `Completed ${completedWorkers.length}/${record.workers.length} subtasks.`;
@@ -2442,9 +2558,12 @@ export class SupervisorOrchestrationService {
       }
 
       if (!record.finalOutput && completedWorkers.length > 0) {
-        record.finalOutput = completedWorkers
+        const drafts = completedWorkers
           .map(w => `### ${w.title}\n${w.output ?? ''}`)
           .join('\n\n');
+        record.finalOutput = synthesisFailed
+          ? `> **Partial result — Synthesis failed.** Showing individual proposer drafts instead of a synthesized answer.\n\n${drafts}`
+          : drafts;
       }
       record.finishedAt = new Date().toISOString();
       this.saveCheckpoint(record, record.status, userId);
@@ -2462,5 +2581,6 @@ export class SupervisorOrchestrationService {
 
 export const defaultSupervisorService = new SupervisorOrchestrationService({
   intelligence: new ModelCapabilityIntelligenceService(),
+  router: new ExplainableRouter(createDefaultModelHealthStore()),
   store: createDefaultSupervisorPersistenceStore(),
 });

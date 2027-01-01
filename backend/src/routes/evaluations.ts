@@ -39,13 +39,21 @@ import {
 } from '../platform/jobs/domainJobContracts.js';
 import { createLogger } from '../utils/logger.js';
 import {
+  buildOfflineEvalRunSummary,
   compareEvaluationRuns,
   DEFAULT_BENCHMARK_CASES,
+  defaultQualityIntelligenceService,
   detectPromptfooCli,
+  listOfflineEvalCasesByCategory,
   LocalBenchmarkStore,
+  MAX_EXPLORATION_RATE,
+  OFFLINE_EVAL_DATASET_VERSION,
+  QUALITY_CATEGORIES,
   runEvaluationHarness,
   S3C_TEST_SET_VERSION,
   type EvaluationRunConfig,
+  type OfflineDatasetProvenance,
+  type QualityTaskCategory,
 } from '../services/gateway/index.js';
 
 const logger = createLogger('routes:evaluations');
@@ -584,6 +592,118 @@ router.post('/harness/compare', async (req: AuthenticatedRequest, res) => {
     });
   } catch (error) {
     fail(res, error, 'Failed to compare harness runs');
+  }
+});
+
+// ------------------------------------- Stage 2 Prompt 2 quality & datasets
+
+router.get('/quality/aggregates', (req: AuthenticatedRequest, res) => {
+  try {
+    userId(req);
+    const deploymentKey =
+      typeof req.query.deploymentKey === 'string' &&
+      req.query.deploymentKey.trim()
+        ? req.query.deploymentKey.trim()
+        : undefined;
+    const rawCat =
+      typeof req.query.category === 'string'
+        ? req.query.category.trim().toLowerCase()
+        : '';
+    const category = QUALITY_CATEGORIES.includes(rawCat as QualityTaskCategory)
+      ? (rawCat as QualityTaskCategory)
+      : undefined;
+    const data = defaultQualityIntelligenceService.getAggregates({
+      deploymentKey,
+      category,
+    });
+    res.json({ success: true, data });
+  } catch (error) {
+    fail(res, error, 'Failed to load quality aggregates');
+  }
+});
+
+router.get('/quality/exploration', (req: AuthenticatedRequest, res) => {
+  try {
+    const data = defaultQualityIntelligenceService.getExplorationSettings(
+      userId(req)
+    );
+    res.json({
+      success: true,
+      data: {
+        ...data,
+        maxRate: MAX_EXPLORATION_RATE,
+      },
+    });
+  } catch (error) {
+    fail(res, error, 'Failed to load exploration settings');
+  }
+});
+
+router.put('/quality/exploration', (req: AuthenticatedRequest, res) => {
+  try {
+    const actor = userId(req);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const patch: {
+      enabled?: boolean;
+      rate?: number;
+      allowCategories?: QualityTaskCategory[];
+    } = {};
+    if (typeof body.enabled === 'boolean') {
+      patch.enabled = body.enabled;
+    }
+    if (typeof body.rate === 'number' && Number.isFinite(body.rate)) {
+      patch.rate = Math.max(0, Math.min(MAX_EXPLORATION_RATE, body.rate));
+    }
+    if (Array.isArray(body.allowCategories)) {
+      patch.allowCategories = body.allowCategories
+        .filter((c): c is string => typeof c === 'string')
+        .map(c => c.trim().toLowerCase())
+        .filter((c): c is QualityTaskCategory =>
+          QUALITY_CATEGORIES.includes(c as QualityTaskCategory)
+        );
+    }
+    const updated = defaultQualityIntelligenceService.updateExplorationSettings(
+      actor,
+      patch
+    );
+    res.json({
+      success: true,
+      data: {
+        ...updated,
+        maxRate: MAX_EXPLORATION_RATE,
+      },
+    });
+  } catch (error) {
+    fail(res, error, 'Failed to update exploration settings');
+  }
+});
+
+router.get('/datasets/offline', (req: AuthenticatedRequest, res) => {
+  try {
+    userId(req);
+    const rawCat =
+      typeof req.query.category === 'string'
+        ? req.query.category.trim().toLowerCase()
+        : '';
+    const category = QUALITY_CATEGORIES.includes(rawCat as QualityTaskCategory)
+      ? (rawCat as QualityTaskCategory)
+      : undefined;
+    const rawProv =
+      typeof req.query.provenance === 'string'
+        ? req.query.provenance.trim().toLowerCase()
+        : 'mocked';
+    const provenance: OfflineDatasetProvenance =
+      rawProv === 'local' || rawProv === 'live_provider' ? rawProv : 'mocked';
+    res.json({
+      success: true,
+      data: {
+        datasetVersion: OFFLINE_EVAL_DATASET_VERSION,
+        summary: buildOfflineEvalRunSummary(provenance),
+        cases: listOfflineEvalCasesByCategory(category),
+      },
+    });
+  } catch (error) {
+    fail(res, error, 'Failed to load offline evaluation datasets');
   }
 });
 

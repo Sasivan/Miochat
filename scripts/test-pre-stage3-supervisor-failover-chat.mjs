@@ -343,6 +343,7 @@ test('Fusion Orchestrator runs 5 workers genuinely in parallel with single-worke
         'prov-e:delta-review',
         'prov-f:epsilon-alt',
       ],
+      proposerCount: 5,
       maxConcurrency: 5,
       includeJudge: false,
       includeSynthesis: true,

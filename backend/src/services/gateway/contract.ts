@@ -140,6 +140,7 @@ export interface NormalizedChatResponse {
   usage?: NormalizedUsage;
   providerMetadata?: Record<string, unknown>;
   latencyMs: number;
+  ttftMs?: number;
 }
 
 export type NormalizedStreamEvent =
@@ -167,6 +168,7 @@ export type ProviderErrorCategory =
   | 'unsupported_feature'
   | 'invalid_request'
   | 'partial_stream'
+  | 'empty_output'
   | 'server'
   | 'safety_blocked';
 

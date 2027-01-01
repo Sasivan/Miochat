@@ -56,8 +56,13 @@ import {
 import { runPlannedWebSearch } from './webSearchPlanService.js';
 import {
   classifyProviderError,
+  GatewayProviderError,
   type CapabilityName,
+  type ProviderErrorCategory,
 } from './gateway/contract.js';
+import { buildDeploymentKey } from './gateway/deploymentKey.js';
+import { defaultSupervisorService } from './gateway/supervisor.js';
+import { defaultUnifiedOrchestrator } from './gateway/unifiedLifecycle.js';
 import {
   checkDirectModelCompatibility,
   resolveAutoModelForChatTurn,
@@ -771,6 +776,107 @@ class DurableChatGenerationService {
       }
     }
 
+    const initialMode: 'direct' | 'auto' =
+      input.executionMode === 'auto' ? 'auto' : 'direct';
+    const requestedDeploymentKey = input.modelOverride
+      ? buildDeploymentKey(
+          input.modelOverride.providerId ??
+            (input.modelOverride.providerType === 'plugin'
+              ? 'plugin'
+              : 'ollama'),
+          input.modelOverride.model
+        )
+      : session.model
+        ? buildDeploymentKey(
+            session.providerId ??
+              (session.providerType === 'plugin' ? 'plugin' : 'ollama'),
+            session.model
+          )
+        : null;
+    const lifecycleRequestId = `chat-${input.assistantMessageId}-a${context.attemptCount}`;
+    const hasNonIdempotentTools = Boolean(toolContext || workspaceSnapshot?.workTaskId);
+    const { record: lifecycleRecord } = defaultUnifiedOrchestrator.createRequest({
+      requestId: lifecycleRequestId,
+      userId: input.actorUserId,
+      sessionId: input.sessionId,
+      assistantMessageId: input.assistantMessageId,
+      mode: initialMode,
+      requestedDeploymentKey,
+      workspaceTaskId: workspaceSnapshot?.workTaskId ?? null,
+      idempotencyKey: `chat:${input.sessionId}:${input.assistantMessageId}`,
+      hasNonIdempotentTools,
+    });
+    const turnStartedAt = Date.now();
+    let activeProviderId = 'ollama';
+    let activeModelName = session.model;
+    let activeDeploymentKey: string | null = requestedDeploymentKey;
+    let activeHealthRecorded = false;
+
+    const recordLifecycleFailure = (
+      err: unknown,
+      fallbackCategory: ProviderErrorCategory = 'server'
+    ) => {
+      if (context.signal.aborted) {
+        defaultUnifiedOrchestrator.ensureTerminal(lifecycleRecord.requestId, 'CANCELLED', {
+          phase: 'cancelled',
+          message: 'Generation cancelled.',
+          terminalReason: 'cancelled',
+          errorCategory: 'cancelled',
+          latencyMs: Math.max(0, Date.now() - turnStartedAt),
+        });
+        return;
+      }
+      const errCode =
+        err instanceof DurableJobExecutionError ? err.safeCode : undefined;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (errCode === 'no-eligible-model' || errCode === 'unsupported-modality') {
+        defaultUnifiedOrchestrator.ensureTerminal(
+          lifecycleRecord.requestId,
+          'NO_ELIGIBLE_MODEL',
+          {
+            phase: 'no_eligible_model',
+            message: errMsg,
+            terminalReason: errCode,
+            errorCategory: 'invalid_request',
+            errorMessage: errMsg,
+            latencyMs: Math.max(0, Date.now() - turnStartedAt),
+          }
+        );
+        return;
+      }
+      const classified = classifyProviderError(err, {
+        providerId: activeProviderId,
+        model: activeModelName,
+      });
+      const category = classified.details.category || fallbackCategory;
+      if (category === 'timeout') {
+        defaultUnifiedOrchestrator.ensureTerminal(lifecycleRecord.requestId, 'TIMED_OUT', {
+          phase: 'timed_out',
+          message: errMsg,
+          terminalReason: 'timeout',
+          errorCategory: 'timeout',
+          errorMessage: errMsg,
+          latencyMs: Math.max(0, Date.now() - turnStartedAt),
+        });
+      } else {
+        defaultUnifiedOrchestrator.ensureTerminal(lifecycleRecord.requestId, 'FAILED', {
+          phase: 'failed',
+          message: errMsg,
+          terminalReason: errCode ?? category,
+          errorCategory: category,
+          errorMessage: errMsg,
+          latencyMs: Math.max(0, Date.now() - turnStartedAt),
+        });
+      }
+    };
+
+    defaultUnifiedOrchestrator.transition(lifecycleRecord.requestId, 'CLASSIFYING', {
+      phase: input.hasImages ? 'inspecting_attachments' : 'classifying',
+      message: input.hasImages
+        ? 'Checking image attachments and document context'
+        : 'Preparing request context',
+    });
+
     await emitProgress(
       input,
       input.hasImages ? 'inspecting_attachments' : 'queued',
@@ -781,7 +887,7 @@ class DurableChatGenerationService {
     );
 
     let assistant;
-    {
+    try {
       let documentContext = EMPTY_CHAT_DOCUMENT_CONTEXT(input.message);
       try {
         documentContext = await buildChatDocumentContext(
@@ -875,6 +981,14 @@ class DurableChatGenerationService {
             providerId: input.modelOverride.providerId ?? null,
           }
         : session;
+
+      defaultUnifiedOrchestrator.transition(lifecycleRecord.requestId, 'ROUTING', {
+        phase: 'routing',
+        message:
+          effectiveMode === 'auto'
+            ? 'Selecting optimal eligible model'
+            : 'Validating selected model',
+      });
 
       if (effectiveMode === 'auto' && !input.modelOverride) {
         const autoRoute = await resolveAutoModelForChatTurn({
@@ -983,6 +1097,20 @@ class DurableChatGenerationService {
         );
       }
 
+      const selectedDeploymentKey = buildDeploymentKey(
+        resolvedProviderId,
+        prepared.target.actualModelName
+      );
+      activeProviderId = resolvedProviderId;
+      activeModelName = prepared.target.actualModelName;
+      activeDeploymentKey = selectedDeploymentKey;
+
+      defaultUnifiedOrchestrator.transition(lifecycleRecord.requestId, 'EXECUTING', {
+        phase: 'executing',
+        message: `Executing with ${selectedDeploymentKey}`,
+        selectedDeploymentKey,
+      });
+
       await emitProgress(
         input,
         'selecting_model',
@@ -991,6 +1119,7 @@ class DurableChatGenerationService {
         {
           model: prepared.target.actualModelName,
           providerId: resolvedProviderId,
+          deploymentKey: selectedDeploymentKey,
           executionMode: effectiveMode,
           ...(autoRoutingInfo ? { routingDecision: autoRoutingInfo } : {}),
         }
@@ -1004,6 +1133,7 @@ class DurableChatGenerationService {
         {
           model: prepared.target.actualModelName,
           providerId: resolvedProviderId,
+          deploymentKey: selectedDeploymentKey,
           executionMode: effectiveMode,
         }
       );
@@ -1011,12 +1141,47 @@ class DurableChatGenerationService {
       // effects below are keyed by assistantMessageId and remain idempotent.
       let generated: GeneratedAssistant;
       try {
+        defaultUnifiedOrchestrator.transition(lifecycleRecord.requestId, 'STREAMING', {
+          phase: 'streaming',
+          message: `Streaming reply from ${selectedDeploymentKey}`,
+          selectedDeploymentKey,
+        });
         generated = await streamGeneratedAssistant(
           input,
           prepared,
           context,
           toolContext
         );
+        const toolCallsMeta = generated.response.message.providerMetadata?.toolCalls;
+        const hasToolCalls = Array.isArray(toolCallsMeta) && toolCallsMeta.length > 0;
+        if (!generated.content.trim() && !hasToolCalls) {
+          defaultSupervisorService.router.recordFailure(
+            selectedDeploymentKey,
+            new GatewayProviderError({
+              category: 'empty_output',
+              providerId: resolvedProviderId,
+              model: prepared.target.actualModelName,
+              retryable: true,
+              modelScoped: true,
+              retryAfterMs: 8_000,
+              message: `Provider "${resolvedProviderId}" model "${prepared.target.actualModelName}" returned an empty response.`,
+            })
+          );
+          activeHealthRecorded = true;
+          throw new DurableJobExecutionError(
+            true,
+            'provider-empty-output',
+            `Provider "${resolvedProviderId}" model "${prepared.target.actualModelName}" returned an empty response.`
+          );
+        }
+        defaultSupervisorService.router.recordSuccess(
+          selectedDeploymentKey,
+          Math.max(0, Date.now() - turnStartedAt),
+          Date.now(),
+          resolvedProviderId,
+          prepared.target.actualModelName
+        );
+        activeHealthRecorded = true;
       } catch (err) {
         if (err instanceof DurableJobExecutionError || context.signal.aborted) {
           throw err;
@@ -1025,6 +1190,13 @@ class DurableChatGenerationService {
           providerId: resolvedProviderId,
           model: prepared.target.actualModelName,
         });
+        if (!activeHealthRecorded) {
+          defaultSupervisorService.router.recordFailure(
+            selectedDeploymentKey,
+            classified
+          );
+          activeHealthRecorded = true;
+        }
         throw new DurableJobExecutionError(
           classified.details.retryable,
           toSafeJobCode(classified.details.category),
@@ -1049,10 +1221,25 @@ class DurableChatGenerationService {
           'The assistant message identity is already in use'
         );
       }
+      const actualDeploymentKey = buildDeploymentKey(
+        resolvedProviderId,
+        prepared.target.actualModelName
+      );
+      const fallbackOccurred = Boolean(
+        requestedDeploymentKey &&
+          effectiveMode === 'direct' &&
+          requestedDeploymentKey !== actualDeploymentKey
+      );
       const metadataExtras: Record<string, unknown> = {
         executionMode: effectiveMode,
+        requestId: lifecycleRecord.requestId,
+        traceId: lifecycleRecord.traceId,
         providerId: resolvedProviderId,
         model: prepared.target.actualModelName,
+        requestedDeploymentKey,
+        selectedDeploymentKey: activeDeploymentKey ?? actualDeploymentKey,
+        actualDeploymentKey,
+        fallbackOccurred,
       };
       if (autoRoutingInfo) {
         metadataExtras.routingDecision = autoRoutingInfo;
@@ -1091,11 +1278,7 @@ class DurableChatGenerationService {
         role: 'assistant' as const,
         content: generated.content,
         thinking: generated.thinking,
-        model:
-          input.modelOverride?.model ??
-          (effectiveMode === 'auto'
-            ? prepared.target.actualModelName
-            : authoritative.model),
+        model: prepared.target.actualModelName,
         timestamp: Date.now(),
         statistics: extractStatistics(generated.response),
         providerMetadata:
@@ -1117,6 +1300,31 @@ class DurableChatGenerationService {
             })()
           : {}),
       };
+      defaultUnifiedOrchestrator.ensureTerminal(lifecycleRecord.requestId, 'COMPLETED', {
+        phase: 'completed',
+        message: 'Generation completed.',
+        selectedDeploymentKey: activeDeploymentKey ?? actualDeploymentKey,
+        actualDeploymentKey,
+        fallbackOccurred,
+        terminalReason: 'completed',
+        latencyMs: Math.max(0, Date.now() - turnStartedAt),
+        ...(assistant.statistics?.prompt_eval_count !== undefined ||
+        assistant.statistics?.eval_count !== undefined
+          ? {
+              usage: {
+                ...(assistant.statistics?.prompt_eval_count !== undefined
+                  ? { promptTokens: assistant.statistics.prompt_eval_count }
+                  : {}),
+                ...(assistant.statistics?.eval_count !== undefined
+                  ? { completionTokens: assistant.statistics.eval_count }
+                  : {}),
+              },
+            }
+          : {}),
+      });
+    } catch (err) {
+      recordLifecycleFailure(err);
+      throw err;
     }
 
     const cursor = await chatService.publishDurableChatCompletion({

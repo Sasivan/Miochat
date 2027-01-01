@@ -103,6 +103,8 @@ export const evaluationsApi = {
     messageId: string;
     rating: 1 | -1;
     tags?: string[];
+    reasons?: string[];
+    categories?: string[];
     comment?: string;
   }): Promise<ApiResponse<FeedbackView>> => {
     if (isDemoMode()) {

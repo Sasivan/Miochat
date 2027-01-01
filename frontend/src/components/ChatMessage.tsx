@@ -101,6 +101,16 @@ const FEEDBACK_TAGS = [
   'formatting',
 ] as const;
 
+const NEGATIVE_REASONS = [
+  'incorrect_answer',
+  'poor_reasoning',
+  'failed_execution',
+  'wrong_model',
+  'slow_response',
+  'incomplete_answer',
+  'other',
+] as const;
+
 const logger = createLogger('components:chat-message');
 
 interface ChatMessageProps {
@@ -249,11 +259,25 @@ const ChatMessageBase: React.FC<ChatMessageProps> = ({
   // on the bare model name the message recorded.
   // A message only carries its model once it has been persisted, so a reply
   // still streaming falls back to the model the session is using.
-  const answeringModel = message.model || currentSessionModel || '';
+  const actualExecutedModel =
+    typeof message.providerMetadata?.actualDeploymentKey === 'string' &&
+    message.providerMetadata.actualDeploymentKey.trim()
+      ? message.providerMetadata.actualDeploymentKey.trim()
+      : typeof message.providerMetadata?.supervisorActualKey === 'string' &&
+          message.providerMetadata.supervisorActualKey.trim()
+        ? message.providerMetadata.supervisorActualKey.trim()
+        : typeof message.providerMetadata?.model === 'string' &&
+            message.providerMetadata.model.trim()
+          ? message.providerMetadata.model.trim()
+          : '';
+  const answeringModel =
+    actualExecutedModel || message.model || currentSessionModel || '';
   const modelPresentation = answeringModel
     ? (modelMetadata[answeringModel] ??
       Object.entries(modelMetadata).find(
-        ([key]) => key.slice(key.indexOf('/') + 1) === answeringModel
+        ([key]) =>
+          key.slice(key.indexOf('/') + 1) === answeringModel ||
+          key.slice(key.indexOf(':') + 1) === answeringModel
       )?.[1])
     : undefined;
   const [isEditing, setIsEditing] = useState(false);
@@ -274,6 +298,7 @@ const ChatMessageBase: React.FC<ChatMessageProps> = ({
     null
   );
   const [feedbackTags, setFeedbackTags] = useState<string[]>([]);
+  const [feedbackReasons, setFeedbackReasons] = useState<string[]>([]);
   const [feedbackComment, setFeedbackComment] = useState('');
   const [isCopied, setIsCopied] = useState(false);
   const autoPlaySessionRef = useRef<TTSPlaybackSession | null>(null);
@@ -640,6 +665,7 @@ const ChatMessageBase: React.FC<ChatMessageProps> = ({
       return;
     }
     setFeedbackTags([]);
+    setFeedbackReasons([]);
     setFeedbackComment('');
     setFeedbackDetailsFor(value === 1 ? 1 : -1);
     void evaluationsApi
@@ -659,6 +685,9 @@ const ChatMessageBase: React.FC<ChatMessageProps> = ({
         messageId: message.id,
         rating: feedbackDetailsFor,
         tags: feedbackTags,
+        ...(feedbackDetailsFor === -1 && feedbackReasons.length > 0
+          ? { reasons: feedbackReasons }
+          : {}),
         ...(feedbackComment.trim() ? { comment: feedbackComment.trim() } : {}),
       })
       .catch(() => toast.error(t('chatMessage.feedbackFailed')));
@@ -1291,6 +1320,29 @@ const ChatMessageBase: React.FC<ChatMessageProps> = ({
                         className='ms-1 flex flex-wrap items-center gap-1 rounded-lg border border-gray-200 bg-white px-2 py-1 dark:border-dark-300 dark:bg-dark-100'
                         data-testid='feedback-details'
                       >
+                        {feedbackDetailsFor === -1 &&
+                          NEGATIVE_REASONS.map(reason => (
+                            <button
+                              key={reason}
+                              type='button'
+                              onClick={() =>
+                                setFeedbackReasons(current =>
+                                  current.includes(reason)
+                                    ? current.filter(item => item !== reason)
+                                    : [...current, reason]
+                                )
+                              }
+                              className={cn(
+                                'rounded-full border px-2 py-0.5 text-[10px]',
+                                feedbackReasons.includes(reason)
+                                  ? 'border-red-500 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
+                                  : 'border-gray-300 text-gray-500 dark:border-dark-300'
+                              )}
+                              aria-pressed={feedbackReasons.includes(reason)}
+                            >
+                              {t(`chatMessage.negativeReasons.${reason}`)}
+                            </button>
+                          ))}
                         {FEEDBACK_TAGS.map(tag => (
                           <button
                             key={tag}

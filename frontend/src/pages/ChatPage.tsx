@@ -1355,30 +1355,50 @@ export const ChatPage: React.FC = () => {
         content: '',
       });
 
+      let stopSse: (() => void) | null = null;
+      const startFallbackPolling = () => {
+        if (supervisorPollTimerRef.current !== null) return;
+        supervisorPollTimerRef.current = window.setInterval(() => {
+          if (activeSupervisorIdRef.current !== executionId) return;
+          void fusionApi
+            .getSupervisorExecution(executionId)
+            .then(snapshot => {
+              if (
+                activeSupervisorIdRef.current === executionId &&
+                snapshot.success &&
+                snapshot.data
+              ) {
+                setSupervisorExecution(snapshot.data);
+              }
+            })
+            .catch(() => {
+              // Execution may not have flushed its initial record yet.
+            });
+        }, 650);
+      };
       const stopPolling = () => {
+        if (stopSse) {
+          stopSse();
+          stopSse = null;
+        }
         if (supervisorPollTimerRef.current !== null) {
           window.clearInterval(supervisorPollTimerRef.current);
           supervisorPollTimerRef.current = null;
         }
       };
       stopPolling();
-      supervisorPollTimerRef.current = window.setInterval(() => {
-        if (activeSupervisorIdRef.current !== executionId) return;
-        void fusionApi
-          .getSupervisorExecution(executionId)
-          .then(snapshot => {
-            if (
-              activeSupervisorIdRef.current === executionId &&
-              snapshot.success &&
-              snapshot.data
-            ) {
-              setSupervisorExecution(snapshot.data);
-            }
-          })
-          .catch(() => {
-            // Execution may not have flushed its initial record yet.
-          });
-      }, 650);
+      stopSse = fusionApi.streamExecution(executionId, {
+        onSnapshot: snapshot => {
+          if (activeSupervisorIdRef.current === executionId) {
+            setSupervisorExecution(snapshot);
+          }
+        },
+        onError: () => {
+          if (activeSupervisorIdRef.current === executionId) {
+            startFallbackPolling();
+          }
+        },
+      });
 
       const decisionFocus = executionMeta.decisionConfig?.taskFocus;
       const decisionRequiredCaps =

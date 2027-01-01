@@ -42,6 +42,15 @@ import type {
 import { encryptionService } from './encryptionService.js';
 import chatService from './chatService.js';
 import { createLogger } from '../utils/logger.js';
+import {
+  defaultQualityIntelligenceService,
+  inferCategoriesFromPromptAndMeta,
+  normalizeNegativeReasons,
+  normalizeQualityCategories,
+  type FeedbackQualityEvent,
+  type NegativeRatingReason,
+  type QualityTaskCategory,
+} from './gateway/qualityIntelligence.js';
 
 const logger = createLogger('services:evaluation');
 
@@ -62,6 +71,8 @@ export interface FeedbackInput {
   messageId: string;
   rating: 1 | -1;
   tags?: string[];
+  reasons?: NegativeRatingReason[];
+  categories?: QualityTaskCategory[];
   comment?: string;
 }
 
@@ -210,6 +221,122 @@ class EvaluationService {
       updated_at: now,
     };
     await repositories().messageFeedback.upsertByMessage(record);
+    try {
+      const meta = (message.providerMetadata ?? {}) as Record<string, unknown>;
+      const rawMode =
+        typeof meta.executionMode === 'string'
+          ? meta.executionMode.toLowerCase()
+          : 'direct';
+      const executionMode: FeedbackQualityEvent['executionMode'] =
+        rawMode === 'auto' || rawMode === 'decision' || rawMode === 'fusion'
+          ? rawMode
+          : 'direct';
+      const actualDeploymentKey =
+        typeof meta.actualDeploymentKey === 'string'
+          ? meta.actualDeploymentKey
+          : typeof meta.model === 'string'
+            ? meta.model
+            : (message.model ?? session.model ?? null);
+      const usage =
+        meta.usage && typeof meta.usage === 'object'
+          ? (meta.usage as Record<string, unknown>)
+          : null;
+      const promptTokens =
+        usage &&
+        typeof usage.promptTokens === 'number' &&
+        Number.isFinite(usage.promptTokens)
+          ? usage.promptTokens
+          : null;
+      const completionTokens =
+        usage &&
+        typeof usage.completionTokens === 'number' &&
+        Number.isFinite(usage.completionTokens)
+          ? usage.completionTokens
+          : null;
+      const suppliedCategories = Array.isArray(input.categories)
+        ? normalizeQualityCategories(input.categories, [])
+        : [];
+      const categories =
+        suppliedCategories.length > 0
+          ? suppliedCategories
+          : inferCategoriesFromPromptAndMeta(precedingUser, {
+              ...meta,
+              hasImages:
+                index > 0 &&
+                Array.isArray(session.messages[index - 1]?.images) &&
+                (session.messages[index - 1]?.images?.length ?? 0) > 0,
+            });
+      const reasons =
+        input.rating === -1 ? normalizeNegativeReasons(input.reasons) : [];
+      const fusionAttribution =
+        executionMode === 'fusion'
+          ? {
+              proposerKeys: Array.isArray(meta.proposerDeploymentKeys)
+                ? meta.proposerDeploymentKeys.filter(
+                    (k): k is string => typeof k === 'string'
+                  )
+                : Array.isArray(meta.workers)
+                  ? meta.workers
+                      .map(w =>
+                        w && typeof w === 'object'
+                          ? ((w as Record<string, unknown>)
+                              .actualDeploymentKey ??
+                            (w as Record<string, unknown>)
+                              .selectedDeploymentKey)
+                          : null
+                      )
+                      .filter((k): k is string => typeof k === 'string')
+                  : [],
+              synthesizerKey:
+                typeof meta.synthesizerDeploymentKey === 'string'
+                  ? meta.synthesizerDeploymentKey
+                  : actualDeploymentKey,
+              judgeKey:
+                typeof meta.judgeDeploymentKey === 'string'
+                  ? meta.judgeDeploymentKey
+                  : null,
+              consensusStatus:
+                typeof meta.consensusStatus === 'string'
+                  ? meta.consensusStatus
+                  : undefined,
+            }
+          : null;
+      defaultQualityIntelligenceService.recordEvent({
+        userId,
+        sessionId: input.sessionId,
+        messageId: input.messageId,
+        requestId:
+          typeof meta.requestId === 'string'
+            ? meta.requestId
+            : typeof meta.executionId === 'string'
+              ? meta.executionId
+              : null,
+        rating: input.rating,
+        reasons,
+        executionMode,
+        actualDeploymentKey,
+        providerId: pluginId,
+        modelId: message.model ?? session.model ?? null,
+        categories,
+        routingDecision:
+          meta.routingDecision && typeof meta.routingDecision === 'object'
+            ? (meta.routingDecision as Record<string, unknown>)
+            : null,
+        fallbackUsed: meta.fallbackOccurred === true,
+        executionSucceeded: meta.status !== 'failed',
+        latencyMs:
+          typeof meta.latencyMs === 'number' && Number.isFinite(meta.latencyMs)
+            ? meta.latencyMs
+            : null,
+        promptTokens,
+        completionTokens,
+        fusionAttribution,
+        explorationUsed: meta.explorationUsed === true,
+        createdAt: now,
+      });
+    } catch (error) {
+      logger.warn('Failed to append quality intelligence event', { error });
+    }
     const stored = (
       await repositories().messageFeedback.listByOwner(userId, MAX_LIST)
     ).find(row => row.message_id === input.messageId);

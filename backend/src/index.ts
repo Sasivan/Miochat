@@ -218,6 +218,22 @@ if (getPlatformRuntimeConfig().jobs.workerMode === 'embedded') {
       `Recovered ${workRecovery.interruptedRuns} interrupted Work run(s) and ${workRecovery.activePreviews} preview(s).`
     );
   }
+  try {
+    const { defaultUnifiedOrchestrator } =
+      await import('./services/gateway/unifiedLifecycle.js');
+    const orphanRecovery =
+      defaultUnifiedOrchestrator.recoverOrphanedExecutions();
+    if (orphanRecovery.inspected > 0) {
+      logger.info(
+        `Recovered ${orphanRecovery.markedFailed.length} orphaned execution request(s) (${orphanRecovery.recoverableIds.length} eligible for manual retry).`
+      );
+    }
+  } catch (err) {
+    logger.warn(
+      'Unified execution orphan recovery skipped:',
+      err instanceof Error ? err.message : String(err)
+    );
+  }
 } else {
   logger.info(
     'External worker owns Work startup recovery and global runtime sweeps.'

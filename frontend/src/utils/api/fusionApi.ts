@@ -27,7 +27,9 @@ import type {
   FusionTokenUsage,
 } from '@/types';
 import { isDemoMode } from '@/utils/demoMode';
+import { API_BASE_URL } from '@/utils/config';
 import { api, createDemoResponse } from './client';
+import { session } from './session';
 
 export interface FusionEstimateRequest {
   prompt: string;
@@ -352,6 +354,120 @@ export const fusionApi = {
     );
     return response.data;
   },
+
+  streamExecution: (
+    executionId: string,
+    handlers: {
+      onSnapshot: (snapshot: SupervisorExecutionView) => void;
+      onDone?: () => void;
+      onError?: () => void;
+    }
+  ): (() => void) => {
+    const controller = new AbortController();
+    const url = `${API_BASE_URL}/fusion/executions/${encodeURIComponent(executionId)}/stream`;
+    void (async () => {
+      try {
+        const res = await fetch(url, {
+          method: 'GET',
+          headers: {
+            Accept: 'text/event-stream',
+            ...session.requestHeaders(),
+          },
+          credentials: 'include',
+          signal: controller.signal,
+        });
+        if (!res.ok || !res.body) {
+          handlers.onError?.();
+          return;
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split('\n\n');
+          buffer = frames.pop() ?? '';
+          for (const frame of frames) {
+            const lines = frame.split('\n');
+            let eventName = 'message';
+            let dataLine = '';
+            for (const line of lines) {
+              if (line.startsWith('event:')) {
+                eventName = line.slice(6).trim();
+              } else if (line.startsWith('data:')) {
+                dataLine += line.slice(5).trim();
+              }
+            }
+            if (!dataLine) continue;
+            if (eventName === 'snapshot') {
+              try {
+                handlers.onSnapshot(
+                  JSON.parse(dataLine) as SupervisorExecutionView
+                );
+              } catch {
+                // Ignore malformed SSE payload frames.
+              }
+            } else if (eventName === 'done') {
+              handlers.onDone?.();
+              return;
+            }
+          }
+        }
+        handlers.onDone?.();
+      } catch {
+        if (!controller.signal.aborted) {
+          handlers.onError?.();
+        }
+      }
+    })();
+    return () => {
+      controller.abort();
+    };
+  },
+
+  getWorkspaceToolchains: async (
+    refresh = false
+  ): Promise<
+    ApiResponse<{
+      checkedAt: number;
+      platform: string;
+      arch: string;
+      tools: Record<
+        string,
+        {
+          name: string;
+          installed: boolean;
+          command: string;
+          version?: string;
+          unavailableReason?: string;
+        }
+      >;
+      languages: Array<{
+        language: string;
+        label: string;
+        status: 'ready' | 'partial' | 'missing';
+        detectedTools: string[];
+        missingTools: string[];
+        setupNote: string;
+      }>;
+    }>
+  > => {
+    if (isDemoMode()) {
+      return createDemoResponse({
+        checkedAt: Date.now(),
+        platform: 'browser',
+        arch: 'unknown',
+        tools: {},
+        languages: [],
+      });
+    }
+    const response = await api.get('/fusion/workspace/toolchains', {
+      params: refresh ? { refresh: 'true' } : undefined,
+    });
+    return response.data;
+  },
 };
 
 export interface ModelDeploymentView {
@@ -500,6 +616,14 @@ export interface SupervisorExecutionView {
     integratedResult: string | null;
     verificationOutcome: string;
     verificationNotes: string[];
+    consensusStatus?: string;
+    contradictionsDetected?: boolean;
+    missingInformation?: string[];
+    synthesisStatus?: 'completed' | 'failed' | 'skipped' | 'cancelled';
+    synthesizerDeploymentKey?: string | null;
+    judgeDeploymentKey?: string | null;
+    proposerDeploymentKeys?: string[];
+    proposerCount?: number;
   };
   events: Array<{
     seq: number;

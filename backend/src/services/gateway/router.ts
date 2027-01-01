@@ -21,6 +21,12 @@ import {
   type ModelRegistryEntry,
 } from './capabilityRegistry.js';
 import { GatewayProviderError, type CapabilityName } from './contract.js';
+import {
+  computeBoundedCooldownMs,
+  normalizeHealthKey,
+  type ModelHealthPersistenceStore,
+  type PersistedModelHealthRecord,
+} from './modelHealthStore.js';
 
 export type RoutingMode =
   | 'manual'
@@ -65,8 +71,14 @@ export interface RoutingDecision {
 interface ModelHealthState {
   successes: number;
   total: number;
+  consecutiveFailures: number;
   emaLatencyMs: number;
   cooldownUntilMs: number;
+  lastSuccessAt: string | null;
+  lastFailureAt: string | null;
+  lastFailureCategory: GatewayProviderError['details']['category'] | null;
+  cooldownStartedAt: string | null;
+  lastHealthCheckAt: string | null;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -79,28 +91,121 @@ export function smoothedReliability(successes: number, total: number): number {
 
 export class ExplainableRouter {
   private readonly health = new Map<string, ModelHealthState>();
+  private store?: ModelHealthPersistenceStore;
+  private hydrated = false;
+
+  constructor(store?: ModelHealthPersistenceStore) {
+    this.store = store;
+  }
+
+  setStore(store?: ModelHealthPersistenceStore): void {
+    this.store = store;
+    this.hydrated = false;
+  }
+
+  hydrateFromStore(): void {
+    if (!this.store || this.hydrated) return;
+    this.hydrated = true;
+    try {
+      const rows = this.store.loadAll();
+      for (const row of rows) {
+        this.health.set(row.deploymentKey, {
+          successes: row.successes,
+          total: row.totalRequests,
+          consecutiveFailures: row.consecutiveFailures,
+          emaLatencyMs: row.emaLatencyMs,
+          cooldownUntilMs: row.cooldownUntilMs,
+          lastSuccessAt: row.lastSuccessAt,
+          lastFailureAt: row.lastFailureAt,
+          lastFailureCategory: row.lastFailureCategory,
+          cooldownStartedAt: row.cooldownStartedAt,
+          lastHealthCheckAt: row.lastHealthCheckAt,
+        });
+      }
+    } catch {
+      // Keep router operational if storage is temporarily unavailable.
+    }
+  }
 
   private getState(key: string): ModelHealthState {
+    this.hydrateFromStore();
     let state = this.health.get(key);
     if (!state) {
       state = {
         successes: 0,
         total: 0,
+        consecutiveFailures: 0,
         emaLatencyMs: 1500,
         cooldownUntilMs: 0,
+        lastSuccessAt: null,
+        lastFailureAt: null,
+        lastFailureCategory: null,
+        cooldownStartedAt: null,
+        lastHealthCheckAt: null,
       };
       this.health.set(key, state);
     }
     return state;
   }
 
-  recordSuccess(key: string, latencyMs: number): void {
+  private persistState(
+    key: string,
+    state: ModelHealthState,
+    nowMs = Date.now(),
+    providerId?: string,
+    modelId?: string
+  ): void {
+    if (!this.store) return;
+    try {
+      const normalized = normalizeHealthKey(key, providerId, modelId);
+      const inCooldown = state.cooldownUntilMs > nowMs;
+      const healthState: PersistedModelHealthRecord['healthState'] = inCooldown
+        ? 'cooldown'
+        : state.consecutiveFailures > 0
+          ? 'degraded'
+          : 'healthy';
+      const nowIso = new Date(nowMs).toISOString();
+      this.store.upsert({
+        deploymentKey: normalized.deploymentKey,
+        providerId: normalized.providerId,
+        modelId: normalized.modelId,
+        healthState,
+        successes: state.successes,
+        totalRequests: state.total,
+        consecutiveFailures: state.consecutiveFailures,
+        emaLatencyMs: state.emaLatencyMs,
+        lastSuccessAt: state.lastSuccessAt,
+        lastFailureAt: state.lastFailureAt,
+        lastFailureCategory: state.lastFailureCategory,
+        cooldownStartedAt: state.cooldownStartedAt,
+        cooldownUntilMs: state.cooldownUntilMs,
+        lastHealthCheckAt: state.lastHealthCheckAt ?? nowIso,
+        updatedAt: nowIso,
+      });
+    } catch {
+      // Never break live request execution on transient health store errors.
+    }
+  }
+
+  recordSuccess(
+    key: string,
+    latencyMs: number,
+    nowMs = Date.now(),
+    providerId?: string,
+    modelId?: string
+  ): void {
     const state = this.getState(key);
+    const nowIso = new Date(nowMs).toISOString();
     state.successes += 1;
     state.total += 1;
+    state.consecutiveFailures = 0;
     state.cooldownUntilMs = 0;
+    state.cooldownStartedAt = null;
+    state.lastSuccessAt = nowIso;
+    state.lastHealthCheckAt = nowIso;
     const boundedLatency = Math.max(0, latencyMs);
     state.emaLatencyMs = 0.6 * state.emaLatencyMs + 0.4 * boundedLatency;
+    this.persistState(key, state, nowMs, providerId, modelId);
   }
 
   recordFailure(
@@ -109,23 +214,35 @@ export class ExplainableRouter {
     nowMs = Date.now()
   ): void {
     const state = this.getState(key);
+    const nowIso = new Date(nowMs).toISOString();
     state.total += 1;
-    const { category, modelScoped, retryAfterMs } = err.details;
-    if (category === 'rate_limit' || (category === 'quota' && modelScoped)) {
-      const durationMs = clamp(retryAfterMs ?? 15000, 5000, 3600000);
-      state.cooldownUntilMs = Math.max(
-        state.cooldownUntilMs,
-        nowMs + durationMs
-      );
-    } else if (
-      category === 'timeout' ||
-      (category === 'server' && modelScoped)
-    ) {
-      state.cooldownUntilMs = Math.max(state.cooldownUntilMs, nowMs + 10000);
+    const { category, modelScoped, retryAfterMs, providerId, model } =
+      err.details;
+    if (category !== 'cancelled' && category !== 'invalid_request') {
+      state.consecutiveFailures += 1;
     }
+    state.lastFailureAt = nowIso;
+    state.lastFailureCategory = category;
+    state.lastHealthCheckAt = nowIso;
+
+    const cooldownMs = computeBoundedCooldownMs({
+      category,
+      consecutiveFailures: state.consecutiveFailures,
+      retryAfterMs,
+      modelScoped,
+    });
+    if (cooldownMs > 0) {
+      const targetUntil = nowMs + cooldownMs;
+      if (targetUntil > state.cooldownUntilMs) {
+        state.cooldownStartedAt = nowIso;
+        state.cooldownUntilMs = targetUntil;
+      }
+    }
+    this.persistState(key, state, nowMs, providerId, model);
   }
 
   isInCooldown(key: string, nowMs = Date.now()): boolean {
+    this.hydrateFromStore();
     const state = this.health.get(key);
     return Boolean(state && state.cooldownUntilMs > nowMs);
   }
@@ -136,29 +253,42 @@ export class ExplainableRouter {
   ): {
     successes: number;
     total: number;
+    consecutiveFailures: number;
     reliability: number;
     emaLatencyMs: number;
     inCooldown: boolean;
     cooldownUntilMs: number;
+    lastSuccessAt: string | null;
+    lastFailureAt: string | null;
+    lastFailureCategory: GatewayProviderError['details']['category'] | null;
   } {
+    this.hydrateFromStore();
     const state = this.health.get(key);
     if (!state) {
       return {
         successes: 0,
         total: 0,
+        consecutiveFailures: 0,
         reliability: smoothedReliability(0, 0),
         emaLatencyMs: 1500,
         inCooldown: false,
         cooldownUntilMs: 0,
+        lastSuccessAt: null,
+        lastFailureAt: null,
+        lastFailureCategory: null,
       };
     }
     return {
       successes: state.successes,
       total: state.total,
+      consecutiveFailures: state.consecutiveFailures,
       reliability: smoothedReliability(state.successes, state.total),
       emaLatencyMs: state.emaLatencyMs,
       inCooldown: state.cooldownUntilMs > nowMs,
       cooldownUntilMs: state.cooldownUntilMs,
+      lastSuccessAt: state.lastSuccessAt,
+      lastFailureAt: state.lastFailureAt,
+      lastFailureCategory: state.lastFailureCategory,
     };
   }
 

@@ -23,10 +23,14 @@ import {
   ALL_DECISION_ROUTING_MODES,
   ALL_MODEL_ROLES,
   ALL_TASK_CATEGORIES,
+  buildDeploymentKey,
+  defaultCatalogDiscoveryService,
   defaultFusionService,
   defaultSupervisorService,
+  defaultUnifiedOrchestrator,
   FusionError,
   GatewayProviderError,
+  isTerminalLifecycleState,
   sanitizeErrorMessage,
   type CapabilityName,
   type DecisionRoutingMode,
@@ -56,7 +60,10 @@ import {
   resolveOrCreateWorkspaceForSession,
   setWorkspaceEnabledForSession,
 } from '../services/chatWorkIntegrationService.js';
-import { probeWorkRuntimeToolchains } from '../services/workRuntimeCheck.js';
+import {
+  buildLanguageReadinessMatrix,
+  probeWorkRuntimeToolchains,
+} from '../services/workRuntimeCheck.js';
 import workRuntimeService from '../services/workRuntimeService.js';
 import workTaskService from '../services/workTaskService.js';
 import { getErrorMessage } from '../types/index.js';
@@ -408,17 +415,41 @@ async function finalizeSessionOrchestrationMessage(input: {
     return undefined;
   }
 
-  const effectiveDeploymentKey =
-    record.supervisorActualKey ?? record.supervisorPrimaryKey ?? '';
+  const rawPrimaryKey = record.supervisorPrimaryKey ?? '';
+  const rawActualKey = record.supervisorActualKey ?? record.supervisorPrimaryKey ?? '';
+  const effectiveDeploymentKey = rawActualKey;
   const providerId = effectiveDeploymentKey.includes(':')
     ? effectiveDeploymentKey.split(':')[0]
     : undefined;
+  const canonicalActualKey =
+    providerId && effectiveDeploymentKey.includes(':')
+      ? buildDeploymentKey(
+          providerId,
+          effectiveDeploymentKey.slice(providerId.length + 1)
+        )
+      : effectiveDeploymentKey || null;
+  const canonicalPrimaryKey = rawPrimaryKey.includes(':')
+    ? buildDeploymentKey(
+        rawPrimaryKey.split(':')[0],
+        rawPrimaryKey.slice(rawPrimaryKey.indexOf(':') + 1)
+      )
+    : rawPrimaryKey || null;
 
   const providerMetadata: Record<string, unknown> = {
     executionMode: input.modeLabel,
     executionId: record.executionId,
+    requestId: record.executionId,
     status: record.status,
     ...(providerId ? { providerId } : {}),
+    requestedDeploymentKey: canonicalPrimaryKey,
+    selectedDeploymentKey: canonicalPrimaryKey,
+    actualDeploymentKey: canonicalActualKey,
+    fallbackOccurred: Boolean(
+      record.supervisorBackupActivated ||
+        (canonicalPrimaryKey &&
+          canonicalActualKey &&
+          canonicalPrimaryKey !== canonicalActualKey)
+    ),
     supervisorPrimaryKey: record.supervisorPrimaryKey,
     supervisorActualKey: record.supervisorActualKey,
     supervisorBackupActivated: record.supervisorBackupActivated,
@@ -429,6 +460,24 @@ async function finalizeSessionOrchestrationMessage(input: {
     partialOutput: record.status !== 'completed',
     ...(record.integration?.verificationOutcome
       ? { verificationOutcome: record.integration.verificationOutcome }
+      : {}),
+    ...(record.integration?.consensusStatus
+      ? { consensusStatus: record.integration.consensusStatus }
+      : {}),
+    ...(typeof record.integration?.contradictionsDetected === 'boolean'
+      ? { contradictionsDetected: record.integration.contradictionsDetected }
+      : {}),
+    ...(record.integration?.synthesisStatus
+      ? { synthesisStatus: record.integration.synthesisStatus }
+      : {}),
+    ...(record.integration?.synthesizerDeploymentKey
+      ? { synthesizerDeploymentKey: record.integration.synthesizerDeploymentKey }
+      : {}),
+    ...(record.integration?.judgeDeploymentKey
+      ? { judgeDeploymentKey: record.integration.judgeDeploymentKey }
+      : {}),
+    ...(record.integration?.proposerDeploymentKeys
+      ? { proposerDeploymentKeys: record.integration.proposerDeploymentKeys }
       : {}),
     ...(record.usage ? { usage: record.usage } : {}),
     ...(input.ragSources.length > 0 ? { ragSources: input.ragSources } : {}),
@@ -474,6 +523,15 @@ router.get('/availability', async (req: AuthenticatedRequest, res) => {
     res.json({ success: true, data });
   } catch (error) {
     handleFusionError(res, error, 'Failed to check Fusion availability');
+  }
+});
+
+router.get('/catalog/discovery-status', (req: AuthenticatedRequest, res) => {
+  try {
+    const data = defaultCatalogDiscoveryService.listStates(actorId(req));
+    res.json({ success: true, data });
+  } catch (error) {
+    handleFusionError(res, error, 'Failed to load catalog discovery status');
   }
 });
 
@@ -965,71 +1023,136 @@ router.post('/decision/execute', async (req: AuthenticatedRequest, res) => {
       return;
     }
 
-    const record = await defaultSupervisorService.executeDecisionSupervisor(
+    const executionId =
+      typeof body.executionId === 'string' && body.executionId.trim()
+        ? body.executionId.trim()
+        : `dec-${randomUUID()}`;
+    const startedAt = Date.now();
+    defaultUnifiedOrchestrator.createRequest({
+      requestId: executionId,
       userId,
-      {
-        prompt: effectivePrompt,
-        requiredCapabilities: Array.isArray(body.requiredCapabilities)
-          ? body.requiredCapabilities.filter(
-              (c): c is CapabilityName => typeof c === 'string'
-            )
-          : undefined,
-        minContextTokens:
-          typeof body.minContextTokens === 'number'
-            ? body.minContextTokens
+      sessionId: sessionCtx.sessionId ?? null,
+      assistantMessageId: sessionCtx.assistantMessageId ?? null,
+      mode: 'decision',
+      requestedDeploymentKey:
+        typeof body.supervisorPrimaryKey === 'string'
+          ? body.supervisorPrimaryKey
+          : null,
+      workspaceTaskId: sessionCtx.workspaceContext?.workTaskId ?? null,
+      hasNonIdempotentTools: Boolean(sessionCtx.workspaceContext?.workTaskId),
+    });
+    defaultUnifiedOrchestrator.transition(executionId, 'CLASSIFYING', {
+      phase: 'classifying',
+      message: 'Analyzing Decision Supervisor request and capabilities.',
+    });
+    defaultUnifiedOrchestrator.transition(executionId, 'ROUTING', {
+      phase: 'routing',
+      message: 'Selecting supervisor and worker deployments.',
+    });
+
+    let record: SupervisorExecutionRecord;
+    try {
+      defaultUnifiedOrchestrator.transition(executionId, 'EXECUTING', {
+        phase: 'executing',
+        message: 'Running Decision Supervisor workflow.',
+      });
+      record = await defaultSupervisorService.executeDecisionSupervisor(
+        userId,
+        {
+          prompt: effectivePrompt,
+          requiredCapabilities: Array.isArray(body.requiredCapabilities)
+            ? body.requiredCapabilities.filter(
+                (c): c is CapabilityName => typeof c === 'string'
+              )
             : undefined,
-        supervisorPrimaryKey:
-          typeof body.supervisorPrimaryKey === 'string'
-            ? body.supervisorPrimaryKey
+          minContextTokens:
+            typeof body.minContextTokens === 'number'
+              ? body.minContextTokens
+              : undefined,
+          supervisorPrimaryKey:
+            typeof body.supervisorPrimaryKey === 'string'
+              ? body.supervisorPrimaryKey
+              : undefined,
+          supervisorBackupKeys: Array.isArray(body.supervisorBackupKeys)
+            ? body.supervisorBackupKeys.filter(
+                (k): k is string => typeof k === 'string'
+              )
             : undefined,
-        supervisorBackupKeys: Array.isArray(body.supervisorBackupKeys)
-          ? body.supervisorBackupKeys.filter(
-              (k): k is string => typeof k === 'string'
-            )
-          : undefined,
-        workerPoolKeys: Array.isArray(body.workerPoolKeys)
-          ? body.workerPoolKeys.filter(
-              (k): k is string => typeof k === 'string'
-            )
-          : undefined,
-        maxCorrectionCycles:
-          typeof body.maxCorrectionCycles === 'number'
-            ? body.maxCorrectionCycles
+          workerPoolKeys: Array.isArray(body.workerPoolKeys)
+            ? body.workerPoolKeys.filter(
+                (k): k is string => typeof k === 'string'
+              )
             : undefined,
-        maxWorkerCalls:
-          typeof body.maxWorkerCalls === 'number'
-            ? body.maxWorkerCalls
-            : undefined,
-        maxTotalTimeoutMs:
-          typeof body.maxTotalTimeoutMs === 'number'
-            ? body.maxTotalTimeoutMs
-            : undefined,
-        maxRetriesPerStep:
-          typeof body.maxRetriesPerStep === 'number'
-            ? body.maxRetriesPerStep
-            : undefined,
-        workerTimeoutMs:
-          typeof body.workerTimeoutMs === 'number'
-            ? body.workerTimeoutMs
-            : undefined,
-        executionId:
-          typeof body.executionId === 'string' ? body.executionId : undefined,
-        ...(validatedImages.length > 0 ? { images: validatedImages } : {}),
-        allowExternalMedia: body.allowExternalMedia === true,
-        ...(sessionCtx.historyMessages
-          ? { historyMessages: sessionCtx.historyMessages }
-          : {}),
-        ...(sessionCtx.documentContextText
-          ? { documentContextText: sessionCtx.documentContextText }
-          : {}),
-        ...(sessionCtx.workspaceContext
-          ? { workspaceContext: sessionCtx.workspaceContext }
-          : {}),
-      },
-      body.mockExecution === true
-        ? undefined
-        : { invoker: createAuthorizedSupervisorInvoker(userId) }
-    );
+          maxCorrectionCycles:
+            typeof body.maxCorrectionCycles === 'number'
+              ? body.maxCorrectionCycles
+              : undefined,
+          maxWorkerCalls:
+            typeof body.maxWorkerCalls === 'number'
+              ? body.maxWorkerCalls
+              : undefined,
+          maxTotalTimeoutMs:
+            typeof body.maxTotalTimeoutMs === 'number'
+              ? body.maxTotalTimeoutMs
+              : undefined,
+          maxRetriesPerStep:
+            typeof body.maxRetriesPerStep === 'number'
+              ? body.maxRetriesPerStep
+              : undefined,
+          workerTimeoutMs:
+            typeof body.workerTimeoutMs === 'number'
+              ? body.workerTimeoutMs
+              : undefined,
+          executionId,
+          ...(validatedImages.length > 0 ? { images: validatedImages } : {}),
+          allowExternalMedia: body.allowExternalMedia === true,
+          ...(sessionCtx.historyMessages
+            ? { historyMessages: sessionCtx.historyMessages }
+            : {}),
+          ...(sessionCtx.documentContextText
+            ? { documentContextText: sessionCtx.documentContextText }
+            : {}),
+          ...(sessionCtx.workspaceContext
+            ? { workspaceContext: sessionCtx.workspaceContext }
+            : {}),
+        },
+        body.mockExecution === true
+          ? undefined
+          : { invoker: createAuthorizedSupervisorInvoker(userId) }
+      );
+    } catch (execErr) {
+      const msg = execErr instanceof Error ? execErr.message : String(execErr);
+      defaultUnifiedOrchestrator.ensureTerminal(executionId, 'FAILED', {
+        phase: 'failed',
+        message: msg,
+        errorMessage: msg,
+        terminalReason: 'execution_error',
+        latencyMs: Math.max(0, Date.now() - startedAt),
+      });
+      throw execErr;
+    }
+
+    const terminalState =
+      record.status === 'cancelled'
+        ? 'CANCELLED'
+        : record.status === 'failed'
+          ? record.stoppingReason?.toLowerCase().includes('timeout')
+            ? 'TIMED_OUT'
+            : record.stoppingReason?.toLowerCase().includes('no eligible')
+              ? 'NO_ELIGIBLE_MODEL'
+              : 'FAILED'
+          : 'COMPLETED';
+    defaultUnifiedOrchestrator.ensureTerminal(executionId, terminalState, {
+      phase: terminalState.toLowerCase(),
+      message: record.stoppingReason || `Execution ${record.status}.`,
+      selectedDeploymentKey: record.supervisorPrimaryKey ?? null,
+      actualDeploymentKey:
+        record.supervisorActualKey ?? record.supervisorPrimaryKey ?? null,
+      fallbackOccurred: record.supervisorBackupActivated === true,
+      terminalReason: record.stoppingReason ?? record.status,
+      ...(record.error ? { errorMessage: record.error } : {}),
+      latencyMs: Math.max(0, Date.now() - startedAt),
+    });
 
     if (record.workspace?.workTaskId) {
       const freshTask = await workTaskService
@@ -1108,10 +1231,13 @@ router.post(
   '/decision/executions/:executionId/cancel',
   (req: AuthenticatedRequest, res) => {
     try {
+      const userId = actorId(req);
+      const executionId = param(req.params.executionId);
       const result = defaultSupervisorService.cancelExecution(
-        actorId(req),
-        param(req.params.executionId)
+        userId,
+        executionId
       );
+      defaultUnifiedOrchestrator.cancel(userId, executionId);
       res.json({ success: true, data: result });
     } catch (error) {
       handleFusionError(res, error, 'Failed to cancel Decision execution');
@@ -1144,70 +1270,142 @@ router.post('/supervisor/execute', async (req: AuthenticatedRequest, res) => {
       return;
     }
 
-    const record = await defaultSupervisorService.executeFusionOrchestration(
+    const executionId =
+      typeof body.executionId === 'string' && body.executionId.trim()
+        ? body.executionId.trim()
+        : `fus-${randomUUID()}`;
+    const startedAt = Date.now();
+    defaultUnifiedOrchestrator.createRequest({
+      requestId: executionId,
       userId,
-      {
-        prompt: effectivePrompt,
-        requiredCapabilities: Array.isArray(body.requiredCapabilities)
-          ? body.requiredCapabilities.filter(
-              (c): c is CapabilityName => typeof c === 'string'
-            )
-          : undefined,
-        minContextTokens:
-          typeof body.minContextTokens === 'number'
-            ? body.minContextTokens
+      sessionId: sessionCtx.sessionId ?? null,
+      assistantMessageId: sessionCtx.assistantMessageId ?? null,
+      mode: 'fusion',
+      requestedDeploymentKey:
+        typeof body.supervisorPrimaryKey === 'string'
+          ? body.supervisorPrimaryKey
+          : null,
+      workspaceTaskId: sessionCtx.workspaceContext?.workTaskId ?? null,
+      hasNonIdempotentTools: Boolean(sessionCtx.workspaceContext?.workTaskId),
+    });
+    defaultUnifiedOrchestrator.transition(executionId, 'CLASSIFYING', {
+      phase: 'classifying',
+      message: 'Analyzing Fusion request and worker requirements.',
+    });
+    defaultUnifiedOrchestrator.transition(executionId, 'ROUTING', {
+      phase: 'routing',
+      message: 'Selecting Fusion proposers, judge, and synthesizer.',
+    });
+
+    let record: SupervisorExecutionRecord;
+    try {
+      defaultUnifiedOrchestrator.transition(executionId, 'EXECUTING', {
+        phase: 'executing',
+        message: 'Running Fusion multi-model orchestration.',
+      });
+      record = await defaultSupervisorService.executeFusionOrchestration(
+        userId,
+        {
+          prompt: effectivePrompt,
+          requiredCapabilities: Array.isArray(body.requiredCapabilities)
+            ? body.requiredCapabilities.filter(
+                (c): c is CapabilityName => typeof c === 'string'
+              )
             : undefined,
-        supervisorPrimaryKey:
-          typeof body.supervisorPrimaryKey === 'string'
-            ? body.supervisorPrimaryKey
+          minContextTokens:
+            typeof body.minContextTokens === 'number'
+              ? body.minContextTokens
+              : undefined,
+          supervisorPrimaryKey:
+            typeof body.supervisorPrimaryKey === 'string'
+              ? body.supervisorPrimaryKey
+              : undefined,
+          supervisorBackupKeys: Array.isArray(body.supervisorBackupKeys)
+            ? body.supervisorBackupKeys.filter(
+                (k): k is string => typeof k === 'string'
+              )
             : undefined,
-        supervisorBackupKeys: Array.isArray(body.supervisorBackupKeys)
-          ? body.supervisorBackupKeys.filter(
-              (k): k is string => typeof k === 'string'
-            )
-          : undefined,
-        workerPoolKeys: Array.isArray(body.workerPoolKeys)
-          ? body.workerPoolKeys.filter(
-              (k): k is string => typeof k === 'string'
-            )
-          : undefined,
-        maxConcurrency:
-          typeof body.maxConcurrency === 'number'
-            ? body.maxConcurrency
+          workerPoolKeys: Array.isArray(body.workerPoolKeys)
+            ? body.workerPoolKeys.filter(
+                (k): k is string => typeof k === 'string'
+              )
             : undefined,
-        allowExtendedConcurrency: body.allowExtendedConcurrency === true,
-        maxTotalTimeoutMs:
-          typeof body.maxTotalTimeoutMs === 'number'
-            ? body.maxTotalTimeoutMs
-            : undefined,
-        maxRetriesPerStep:
-          typeof body.maxRetriesPerStep === 'number'
-            ? body.maxRetriesPerStep
-            : undefined,
-        workerTimeoutMs:
-          typeof body.workerTimeoutMs === 'number'
-            ? body.workerTimeoutMs
-            : undefined,
-        includeJudge: body.includeJudge === true,
-        includeSynthesis: body.includeSynthesis !== false,
-        executionId:
-          typeof body.executionId === 'string' ? body.executionId : undefined,
-        ...(validatedImages.length > 0 ? { images: validatedImages } : {}),
-        allowExternalMedia: body.allowExternalMedia === true,
-        ...(sessionCtx.historyMessages
-          ? { historyMessages: sessionCtx.historyMessages }
-          : {}),
-        ...(sessionCtx.documentContextText
-          ? { documentContextText: sessionCtx.documentContextText }
-          : {}),
-        ...(sessionCtx.workspaceContext
-          ? { workspaceContext: sessionCtx.workspaceContext }
-          : {}),
-      },
-      body.mockExecution === true
-        ? undefined
-        : { invoker: createAuthorizedSupervisorInvoker(userId) }
-    );
+          proposerCount:
+            typeof body.proposerCount === 'number'
+              ? body.proposerCount
+              : undefined,
+          maxConcurrency:
+            typeof body.maxConcurrency === 'number'
+              ? body.maxConcurrency
+              : undefined,
+          allowExtendedConcurrency: body.allowExtendedConcurrency === true,
+          maxTotalTimeoutMs:
+            typeof body.maxTotalTimeoutMs === 'number'
+              ? body.maxTotalTimeoutMs
+              : undefined,
+          maxRetriesPerStep:
+            typeof body.maxRetriesPerStep === 'number'
+              ? body.maxRetriesPerStep
+              : undefined,
+          workerTimeoutMs:
+            typeof body.workerTimeoutMs === 'number'
+              ? body.workerTimeoutMs
+              : undefined,
+          includeJudge:
+            typeof body.includeJudge === 'boolean'
+              ? body.includeJudge
+              : undefined,
+          includeSynthesis: body.includeSynthesis !== false,
+          executionId,
+          ...(validatedImages.length > 0 ? { images: validatedImages } : {}),
+          allowExternalMedia: body.allowExternalMedia === true,
+          ...(sessionCtx.historyMessages
+            ? { historyMessages: sessionCtx.historyMessages }
+            : {}),
+          ...(sessionCtx.documentContextText
+            ? { documentContextText: sessionCtx.documentContextText }
+            : {}),
+          ...(sessionCtx.workspaceContext
+            ? { workspaceContext: sessionCtx.workspaceContext }
+            : {}),
+        },
+        body.mockExecution === true
+          ? undefined
+          : { invoker: createAuthorizedSupervisorInvoker(userId) }
+      );
+    } catch (execErr) {
+      const msg = execErr instanceof Error ? execErr.message : String(execErr);
+      defaultUnifiedOrchestrator.ensureTerminal(executionId, 'FAILED', {
+        phase: 'failed',
+        message: msg,
+        errorMessage: msg,
+        terminalReason: 'execution_error',
+        latencyMs: Math.max(0, Date.now() - startedAt),
+      });
+      throw execErr;
+    }
+
+    const terminalState =
+      record.status === 'cancelled'
+        ? 'CANCELLED'
+        : record.status === 'failed'
+          ? record.stoppingReason?.toLowerCase().includes('timeout')
+            ? 'TIMED_OUT'
+            : record.stoppingReason?.toLowerCase().includes('no eligible')
+              ? 'NO_ELIGIBLE_MODEL'
+              : 'FAILED'
+          : 'COMPLETED';
+    defaultUnifiedOrchestrator.ensureTerminal(executionId, terminalState, {
+      phase: terminalState.toLowerCase(),
+      message: record.stoppingReason || `Execution ${record.status}.`,
+      selectedDeploymentKey: record.supervisorPrimaryKey ?? null,
+      actualDeploymentKey:
+        record.supervisorActualKey ?? record.supervisorPrimaryKey ?? null,
+      fallbackOccurred: record.supervisorBackupActivated === true,
+      terminalReason: record.stoppingReason ?? record.status,
+      ...(record.error ? { errorMessage: record.error } : {}),
+      latencyMs: Math.max(0, Date.now() - startedAt),
+    });
 
     if (record.workspace?.workTaskId) {
       const freshTask = await workTaskService
@@ -1283,15 +1481,173 @@ router.post(
   '/supervisor/executions/:executionId/cancel',
   (req: AuthenticatedRequest, res) => {
     try {
+      const userId = actorId(req);
+      const executionId = param(req.params.executionId);
       const result = defaultSupervisorService.cancelExecution(
-        actorId(req),
-        param(req.params.executionId)
+        userId,
+        executionId
       );
+      defaultUnifiedOrchestrator.cancel(userId, executionId);
       res.json({ success: true, data: result });
     } catch (error) {
       handleFusionError(res, error, 'Failed to cancel supervisor execution');
     }
   }
 );
+
+router.get(
+  '/executions/:executionId/stream',
+  (req: AuthenticatedRequest, res) => {
+    if (process.env.ORCHESTRATOR_UNIFIED_STREAM === 'false') {
+      res.status(404).json({
+        success: false,
+        error: 'Unified SSE streaming is disabled by feature flag',
+      });
+      return;
+    }
+
+    const userId = actorId(req);
+    const executionId = param(req.params.executionId);
+    const existingLifecycle = defaultUnifiedOrchestrator.get(
+      userId,
+      executionId
+    );
+    const existingSupervisor = defaultSupervisorService.getExecution(
+      userId,
+      executionId
+    );
+    // Pre-registration subscriptions are allowed briefly while the concurrent
+    // execute POST initializes; every emitted lifecycle event and snapshot is
+    // strictly gated on `userId` ownership.
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let closed = false;
+    const writeEvent = (eventName: string, data: unknown) => {
+      if (closed || res.writableEnded) return;
+      res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    const cleanupAndEnd = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(snapshotTimer);
+      clearInterval(heartbeatTimer);
+      unsubscribe();
+      if (!res.writableEnded) {
+        res.end();
+      }
+    };
+
+    const unsubscribe = defaultUnifiedOrchestrator.subscribe(
+      executionId,
+      (event, snapshot) => {
+        if (snapshot.userId !== userId) return;
+        writeEvent('lifecycle', { event, state: snapshot.state });
+        const sup = defaultSupervisorService.getExecution(userId, executionId);
+        if (sup) {
+          writeEvent('snapshot', sup);
+        }
+        if (isTerminalLifecycleState(snapshot.state)) {
+          writeEvent('done', { state: snapshot.state, executionId });
+          cleanupAndEnd();
+        }
+      }
+    );
+
+    const snapshotTimer = setInterval(() => {
+      const sup = defaultSupervisorService.getExecution(userId, executionId);
+      if (sup) {
+        writeEvent('snapshot', sup);
+        if (
+          sup.status === 'completed' ||
+          sup.status === 'partial_completed' ||
+          sup.status === 'failed' ||
+          sup.status === 'cancelled'
+        ) {
+          writeEvent('done', { status: sup.status, executionId });
+          cleanupAndEnd();
+        }
+      }
+    }, 500);
+
+    const heartbeatTimer = setInterval(() => {
+      if (!closed && !res.writableEnded) {
+        res.write(': keepalive\n\n');
+      }
+    }, 15_000);
+
+    if (existingLifecycle) {
+      writeEvent('lifecycle', {
+        event: existingLifecycle.events[existingLifecycle.events.length - 1],
+        state: existingLifecycle.state,
+      });
+    }
+    if (existingSupervisor) {
+      writeEvent('snapshot', existingSupervisor);
+      if (
+        existingSupervisor.status === 'completed' ||
+        existingSupervisor.status === 'partial_completed' ||
+        existingSupervisor.status === 'failed' ||
+        existingSupervisor.status === 'cancelled'
+      ) {
+        writeEvent('done', { status: existingSupervisor.status, executionId });
+        cleanupAndEnd();
+        return;
+      }
+    }
+
+    req.on('close', cleanupAndEnd);
+    req.on('error', cleanupAndEnd);
+  }
+);
+
+router.post(
+  '/executions/:executionId/cancel',
+  (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = actorId(req);
+      const executionId = param(req.params.executionId);
+      const supResult = defaultSupervisorService.cancelExecution(
+        userId,
+        executionId
+      );
+      const lifecycleCancelled = defaultUnifiedOrchestrator.cancel(
+        userId,
+        executionId
+      );
+      res.json({
+        success: true,
+        data: {
+          ...supResult,
+          cancelled: supResult.cancelled || lifecycleCancelled,
+        },
+      });
+    } catch (error) {
+      handleFusionError(res, error, 'Failed to cancel execution');
+    }
+  }
+);
+
+router.get('/workspace/toolchains', async (req: AuthenticatedRequest, res) => {
+  try {
+    actorId(req);
+    const forceRefresh = req.query.refresh === 'true';
+    const report = await probeWorkRuntimeToolchains({ forceRefresh });
+    const matrix = buildLanguageReadinessMatrix(report);
+    res.json({
+      success: true,
+      data: {
+        ...report,
+        languages: matrix,
+      },
+    });
+  } catch (error) {
+    handleFusionError(res, error, 'Failed to probe workspace toolchains');
+  }
+});
 
 export default router;
