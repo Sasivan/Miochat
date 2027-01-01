@@ -222,6 +222,12 @@ export const ChatProgressStatus: React.FC<ChatProgressStatusProps> = ({
                   execution.supervisorPrimaryKey ??
                   'none'}
               </strong>
+              {execution.supervisorBackupStatus ===
+                'single_model_no_backup' && (
+                <span className='ml-1 text-amber-700 dark:text-amber-300'>
+                  (no backup available)
+                </span>
+              )}
             </span>
             {execution.correctionCyclesCompleted > 0 && (
               <span>Corrections: {execution.correctionCyclesCompleted}</span>

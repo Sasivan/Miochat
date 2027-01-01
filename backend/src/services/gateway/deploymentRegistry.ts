@@ -42,6 +42,7 @@ export interface DeploymentCapabilityProfile {
   audioIn: CapabilityEvidenceRecord | null;
   audioOut: CapabilityEvidenceRecord | null;
   videoIn: CapabilityEvidenceRecord | null;
+  coding: CapabilityEvidenceRecord | null;
   imageOutput: boolean | null;
   embeddings: boolean | null;
   rateLimit: {
@@ -232,15 +233,25 @@ function buildCapabilityProfile(
     }
     if (lower === 'audio_out' || lower === 'tts') outputModalities.add('audio');
   }
-  if (rec.capabilities.vision?.supported === true) inputModalities.add('image');
+  if (rec.capabilities.vision?.supported === true) {
+    inputModalities.add('image');
+  } else if (rec.capabilities.vision?.supported === false) {
+    inputModalities.delete('image');
+  }
   if (rec.capabilities.audio_in?.supported === true) {
     inputModalities.add('audio');
+  } else if (rec.capabilities.audio_in?.supported === false) {
+    inputModalities.delete('audio');
   }
   if (rec.capabilities.video_in?.supported === true) {
     inputModalities.add('video');
+  } else if (rec.capabilities.video_in?.supported === false) {
+    inputModalities.delete('video');
   }
   if (rec.capabilities.audio_out?.supported === true) {
     outputModalities.add('audio');
+  } else if (rec.capabilities.audio_out?.supported === false) {
+    outputModalities.delete('audio');
   }
   if (meta?.imageOutput === true) {
     outputModalities.add('image');
@@ -278,6 +289,7 @@ function buildCapabilityProfile(
     audioIn: rec.capabilities.audio_in ?? null,
     audioOut: rec.capabilities.audio_out ?? null,
     videoIn: rec.capabilities.video_in ?? null,
+    coding: rec.capabilities.coding ?? null,
     imageOutput: meta?.imageOutput ?? null,
     embeddings: meta?.embeddings ?? null,
     rateLimit: {
@@ -390,6 +402,7 @@ export class UnifiedDeploymentRegistry {
           | 'audioIn'
           | 'audioOut'
           | 'videoIn'
+          | 'coding'
         >,
         cap: CapabilityName
       ) => {
@@ -412,15 +425,33 @@ export class UnifiedDeploymentRegistry {
       applyFlag('audioIn', 'audio_in');
       applyFlag('audioOut', 'audio_out');
       applyFlag('videoIn', 'video_in');
+      applyFlag('coding', 'coding');
       if (meta.declaredCapabilities.vision === true) {
         if (!profile.inputModalities.includes('image')) {
           profile.inputModalities.push('image');
         }
+      } else if (meta.declaredCapabilities.vision === false) {
+        profile.inputModalities = profile.inputModalities.filter(
+          m => m !== 'image'
+        );
       }
       if (meta.declaredCapabilities.audio_in === true) {
         if (!profile.inputModalities.includes('audio')) {
           profile.inputModalities.push('audio');
         }
+      } else if (meta.declaredCapabilities.audio_in === false) {
+        profile.inputModalities = profile.inputModalities.filter(
+          m => m !== 'audio'
+        );
+      }
+      if (meta.declaredCapabilities.video_in === true) {
+        if (!profile.inputModalities.includes('video')) {
+          profile.inputModalities.push('video');
+        }
+      } else if (meta.declaredCapabilities.video_in === false) {
+        profile.inputModalities = profile.inputModalities.filter(
+          m => m !== 'video'
+        );
       }
     }
 
@@ -467,6 +498,31 @@ export class UnifiedDeploymentRegistry {
 
   isQuarantined(deploymentKey: string): boolean {
     return this.quarantinedKeys.has(deploymentKey);
+  }
+
+  /**
+   * Prune stale deployment metadata entries for a provider after refresh so
+   * removed model IDs no longer appear as active deployments.
+   */
+  pruneProviderDeployments(
+    providerId: string,
+    activeDeploymentKeys: ReadonlySet<string>
+  ): string[] {
+    const pid = providerId.trim();
+    const removed: string[] = [];
+    for (const [key, meta] of this.metaByKey.entries()) {
+      if (meta.providerId === pid && !activeDeploymentKeys.has(key)) {
+        this.metaByKey.delete(key);
+        removed.push(key);
+      }
+    }
+    for (const [key, extra] of this.extraDeployments.entries()) {
+      if (extra.providerId === pid && !activeDeploymentKeys.has(key)) {
+        this.extraDeployments.delete(key);
+        if (!removed.includes(key)) removed.push(key);
+      }
+    }
+    return removed;
   }
 
   getDeployments(
@@ -629,20 +685,28 @@ export function matchesCapability(
     case 'text':
       return true;
     case 'vision':
+      if (c.vision?.supported === false) return false;
       return (
-        c.vision?.supported === true || c.inputModalities.includes('image')
+        c.vision?.supported === true ||
+        Boolean(c.inputModalities?.includes('image'))
       );
     case 'audio_in':
+      if (c.audioIn?.supported === false) return false;
       return (
-        c.audioIn?.supported === true || c.inputModalities.includes('audio')
+        c.audioIn?.supported === true ||
+        Boolean(c.inputModalities?.includes('audio'))
       );
     case 'audio_out':
+      if (c.audioOut?.supported === false) return false;
       return (
-        c.audioOut?.supported === true || c.outputModalities.includes('audio')
+        c.audioOut?.supported === true ||
+        Boolean(c.outputModalities?.includes('audio'))
       );
     case 'video_in':
+      if (c.videoIn?.supported === false) return false;
       return (
-        c.videoIn?.supported === true || c.inputModalities.includes('video')
+        c.videoIn?.supported === true ||
+        Boolean(c.inputModalities?.includes('video'))
       );
     case 'tools':
       return c.tools?.supported === true;
@@ -653,11 +717,15 @@ export function matchesCapability(
     case 'reasoning':
       return c.reasoning?.supported === true;
     case 'coding':
+      if (c.coding?.supported === true) return true;
+      if (c.coding?.supported === false) return false;
       return /coder|codex|code|devstral|starcoder/i.test(
         deployment.providerModelId
       );
     case 'image_out':
-      return c.imageOutput === true || c.outputModalities.includes('image');
+      return (
+        c.imageOutput === true || Boolean(c.outputModalities?.includes('image'))
+      );
     case 'embedding':
       return c.embeddings === true || /embed/i.test(deployment.providerModelId);
   }

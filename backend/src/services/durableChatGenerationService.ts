@@ -11,8 +11,12 @@ import { durableEventId } from '../platform/jobs/durableEventIdentity.js';
 import type { DurableJobExecutionContext } from '../platform/jobs/embeddedDurableJobWorker.js';
 import { DurableJobExecutionError } from '../platform/jobs/durableJobTypes.js';
 import { CHAT_GENERATE_JOB_TYPE } from '../platform/jobs/domainJobContracts.js';
-import type { GenerationOptions } from '../types/index.js';
-import type { OllamaChatResponse } from '../types/index.js';
+import type {
+  ChatMessage,
+  GenerationOptions,
+  OllamaChatMessage,
+  OllamaChatResponse,
+} from '../types/index.js';
 import {
   buildChatDocumentContext,
   EMPTY_CHAT_DOCUMENT_CONTEXT,
@@ -50,6 +54,21 @@ import {
   userCanUseWebSearch,
 } from './webSearchService.js';
 import { runPlannedWebSearch } from './webSearchPlanService.js';
+import {
+  classifyProviderError,
+  type CapabilityName,
+} from './gateway/contract.js';
+import {
+  checkDirectModelCompatibility,
+  resolveAutoModelForChatTurn,
+} from './gateway/fusionBridge.js';
+import {
+  buildWorkspaceSystemPrompt,
+  getSessionWorkspaceSnapshot,
+  resolveOrCreateWorkspaceForSession,
+  type ChatWorkspaceSnapshot,
+} from './chatWorkIntegrationService.js';
+import workTaskService from './workTaskService.js';
 
 export interface DurableChatGenerationInput {
   sessionId: string;
@@ -70,6 +89,9 @@ export interface DurableChatGenerationInput {
     providerId?: string | null;
   };
   compare?: boolean;
+  executionMode?: 'direct' | 'auto' | 'chat';
+  allowExternalMedia?: boolean;
+  workspaceEnabled?: boolean;
 }
 
 const requestService = new ChatRequestService({
@@ -134,6 +156,16 @@ const sliceByBytes = (text: string, maxBytes: number): string[] => {
   }
   if (current) pieces.push(current);
   return pieces;
+};
+
+const toSafeJobCode = (raw: string): string => {
+  const normalized = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9.-]+/g, '-')
+    .replace(/^[^a-z]+/, '')
+    .replace(/-+$/, '')
+    .slice(0, 64);
+  return normalized || 'provider-error';
 };
 
 const streamId = (sessionId: string): string => `chat:${sessionId}`;
@@ -221,7 +253,38 @@ interface DurableToolContext {
   catalog: ToolCatalog;
   /** Profile-bound skills; they carry their own approval demands. */
   skillIds?: readonly string[];
+  maxRounds?: number;
 }
+
+const injectWorkspacePromptIntoMessages = (
+  ollamaMessages: OllamaChatMessage[],
+  pluginMessages: ChatMessage[],
+  workspacePrompt: string
+): void => {
+  const trimmed = workspacePrompt.trim();
+  if (!trimmed) return;
+  if (ollamaMessages[0]?.role === 'system') {
+    ollamaMessages[0] = {
+      ...ollamaMessages[0],
+      content: `${ollamaMessages[0].content}\n\n${trimmed}`,
+    };
+  } else {
+    ollamaMessages.unshift({ role: 'system', content: trimmed });
+  }
+  if (pluginMessages[0]?.role === 'system') {
+    pluginMessages[0] = {
+      ...pluginMessages[0],
+      content: `${pluginMessages[0].content}\n\n${trimmed}`,
+    };
+  } else {
+    pluginMessages.unshift({
+      id: 'workspace-system',
+      role: 'system',
+      content: trimmed,
+      timestamp: Date.now(),
+    });
+  }
+};
 
 const streamGeneratedAssistant = async (
   input: DurableChatGenerationInput,
@@ -376,6 +439,7 @@ const streamGeneratedAssistant = async (
           assistantMessageId: input.assistantMessageId,
           catalog: toolContext.catalog,
           skillIds: toolContext.skillIds,
+          maxRounds: toolContext.maxRounds,
           sink: toolSink,
           signal: context.signal,
           startRound: createToolRoundStarter({
@@ -505,6 +569,7 @@ const streamGeneratedAssistant = async (
       assistantMessageId: input.assistantMessageId,
       catalog: toolContext.catalog,
       skillIds: toolContext.skillIds,
+      maxRounds: toolContext.maxRounds,
       sink: toolSink,
       signal: context.signal,
       startRound: createToolRoundStarter({
@@ -630,17 +695,36 @@ class DurableChatGenerationService {
       );
     }
 
-    // The tool loop runs only when the turn asked for it, the actor passes
-    // the tools feature gate, and the effective catalog is non-empty.
+    const wantsWorkspace =
+      input.workspaceEnabled === true ||
+      (input.workspaceEnabled !== false &&
+        session.settings?.workEnabled === true);
+    let workspaceSnapshot: ChatWorkspaceSnapshot | undefined;
+    if (wantsWorkspace) {
+      await resolveOrCreateWorkspaceForSession(
+        input.actorUserId,
+        input.sessionId,
+        { enableWorkspace: input.workspaceEnabled }
+      );
+      workspaceSnapshot = await getSessionWorkspaceSnapshot(
+        input.actorUserId,
+        input.sessionId
+      );
+    }
+
+    // The tool loop runs when standard tools are requested and permitted OR
+    // when a persistent project workspace is bound for this session/turn.
     let toolContext: DurableToolContext | undefined;
-    if (input.tools) {
-      const actorUser = await userModel.getUserById(input.actorUserId);
-      const actor: AuthzActor = {
-        userId: input.actorUserId,
-        ...(actorUser?.role ? { role: actorUser.role } : {}),
-      };
-      if (await actorCanUseTools(actor)) {
-        const bindings = session.personaId
+    const actorUser = await userModel.getUserById(input.actorUserId);
+    const actor: AuthzActor = {
+      userId: input.actorUserId,
+      ...(actorUser?.role ? { role: actorUser.role } : {}),
+    };
+    const includeStandardTools =
+      input.tools === true && (await actorCanUseTools(actor));
+    if (includeStandardTools || workspaceSnapshot?.workTaskId) {
+      const bindings =
+        includeStandardTools && session.personaId
           ? (
               await personaService.getPersonaById(
                 session.personaId,
@@ -648,34 +732,42 @@ class DurableChatGenerationService {
               )
             )?.bindings
           : undefined;
-        // The turn's picker can narrow the offered tools, never widen past
-        // the profile binding.
-        const requestedSelection = sanitizeRequestedToolSelection(
-          input.toolSelection
-        );
-        const catalog = await buildToolCatalog(
-          actor,
-          { sessionId: input.sessionId },
-          {
-            builtinTools: intersectToolSelection(
-              bindings?.builtin_tools,
-              requestedSelection?.builtinTools
-            ),
-            serverIds: intersectToolSelection(
-              bindings?.tool_server_ids,
-              requestedSelection?.serverIds
-            ),
-            skillIds: bindings?.skill_ids,
-            collectionIds: bindings?.knowledge_collection_ids,
-          }
-        );
-        if (catalog.tools.length > 0) {
-          toolContext = {
-            actor,
-            catalog,
-            ...(bindings?.skill_ids ? { skillIds: bindings.skill_ids } : {}),
-          };
+      // The turn's picker can narrow the offered tools, never widen past
+      // the profile binding.
+      const requestedSelection = includeStandardTools
+        ? sanitizeRequestedToolSelection(input.toolSelection)
+        : undefined;
+      const catalog = await buildToolCatalog(
+        actor,
+        { sessionId: input.sessionId },
+        {
+          includeStandardTools,
+          ...(workspaceSnapshot?.workTaskId
+            ? { workTaskId: workspaceSnapshot.workTaskId }
+            : {}),
+          ...(includeStandardTools
+            ? {
+                builtinTools: intersectToolSelection(
+                  bindings?.builtin_tools,
+                  requestedSelection?.builtinTools
+                ),
+                serverIds: intersectToolSelection(
+                  bindings?.tool_server_ids,
+                  requestedSelection?.serverIds
+                ),
+                skillIds: bindings?.skill_ids,
+                collectionIds: bindings?.knowledge_collection_ids,
+              }
+            : {}),
         }
+      );
+      if (catalog.tools.length > 0) {
+        toolContext = {
+          actor,
+          catalog,
+          ...(bindings?.skill_ids ? { skillIds: bindings.skill_ids } : {}),
+          ...(workspaceSnapshot?.workTaskId ? { maxRounds: 16 } : {}),
+        };
       }
     }
 
@@ -738,9 +830,43 @@ class DurableChatGenerationService {
       // getMessagesForContext may compact the session — a real side effect,
       // so it must run fenced like the generation below it.
       await context.assertSideEffectAllowed();
+      const persistedMessages = (
+        await chatService.getMessagesForContext(
+          input.sessionId,
+          input.actorUserId,
+          undefined,
+          context.signal,
+          // Compaction runs once, on the first attempt; a retry serves
+          // whatever that attempt already persisted.
+          context.attemptCount > 1
+        )
+      ).filter(message => {
+        if (!input.regenerate || !input.originalMessageId) return true;
+        const original = session.messages.find(
+          candidate => candidate.id === input.originalMessageId
+        );
+        const parentId = original?.parentId || input.originalMessageId;
+        return message.id !== parentId && message.parentId !== parentId;
+      });
+
+      const currentUserMsg = persistedMessages.find(
+        m => m.id === input.userMessageId
+      );
+      const currentHasImages = Boolean(
+        input.hasImages || (currentUserMsg?.images?.length ?? 0) > 0
+      );
+      const historyHasImages = persistedMessages.some(
+        m => m.id !== input.userMessageId && (m.images?.length ?? 0) > 0
+      );
+      const effectiveMode: 'direct' | 'auto' =
+        input.executionMode === 'auto' ? 'auto' : 'direct';
+
+      let autoRoutingInfo: Record<string, unknown> | undefined;
+      let compatibilityWarnings: string[] = [];
+
       // A comparison turn answers with a different model while the session
-      // itself keeps its own binding.
-      const generationSession = input.modelOverride
+      // itself keeps its own binding. Auto mode resolves via Stage 1 routing.
+      let generationSession = input.modelOverride
         ? {
             ...session,
             model: input.modelOverride.model,
@@ -749,34 +875,114 @@ class DurableChatGenerationService {
             providerId: input.modelOverride.providerId ?? null,
           }
         : session;
+
+      if (effectiveMode === 'auto' && !input.modelOverride) {
+        const autoRoute = await resolveAutoModelForChatTurn({
+          userId: input.actorUserId,
+          prompt: input.message,
+          hasImages: currentHasImages || historyHasImages,
+          attachmentCount: currentUserMsg?.images?.length ?? 0,
+        });
+        if (!autoRoute.selected) {
+          throw new DurableJobExecutionError(
+            false,
+            currentHasImages ? 'unsupported-modality' : 'no-eligible-model',
+            autoRoute.decision.warnings.join(' ') ||
+              'No healthy configured model satisfies the Auto mode requirements.'
+          );
+        }
+        generationSession = {
+          ...session,
+          model: autoRoute.selected.model,
+          providerType: autoRoute.selected
+            .providerType as typeof session.providerType,
+          providerId: autoRoute.selected.providerId ?? null,
+        };
+        autoRoutingInfo = {
+          deploymentKey: autoRoute.selected.deploymentKey,
+          taskCategory: autoRoute.plan.taskCategory,
+          intent: autoRoute.plan.intent,
+          routingMode: autoRoute.decision.mode,
+          reasons: autoRoute.decision.reasons.slice(0, 4),
+        };
+      }
+
       const prepared = await requestService.prepareGenerationRequest({
         session: generationSession,
         userId: input.actorUserId,
         options: input.options as GenerationOptions,
-        persistedMessages: (
-          await chatService.getMessagesForContext(
-            input.sessionId,
-            input.actorUserId,
-            undefined,
-            context.signal,
-            // Compaction runs once, on the first attempt; a retry serves
-            // whatever that attempt already persisted.
-            context.attemptCount > 1
-          )
-        ).filter(message => {
-          if (!input.regenerate || !input.originalMessageId) return true;
-          const original = session.messages.find(
-            candidate => candidate.id === input.originalMessageId
-          );
-          const parentId = original?.parentId || input.originalMessageId;
-          return message.id !== parentId && message.parentId !== parentId;
-        }),
+        persistedMessages,
         regenerate: input.regenerate,
         content: input.message,
         hasRelevantContext,
         enhancedContent,
         signal: context.signal,
       });
+
+      if (workspaceSnapshot?.workTaskId) {
+        injectWorkspacePromptIntoMessages(
+          prepared.ollamaMessages,
+          prepared.pluginMessages,
+          buildWorkspaceSystemPrompt(workspaceSnapshot)
+        );
+      }
+
+      const resolvedProviderId =
+        prepared.target.providerId ||
+        (prepared.target.activePlugin
+          ? prepared.target.activePlugin.id
+          : 'ollama');
+      const isLocalTarget =
+        resolvedProviderId === 'ollama' && !prepared.target.activePlugin;
+
+      if (effectiveMode === 'direct') {
+        const reqCaps: CapabilityName[] = currentHasImages
+          ? ['text', 'vision']
+          : ['text'];
+        const compat = await checkDirectModelCompatibility({
+          userId: input.actorUserId,
+          providerId: resolvedProviderId,
+          model: prepared.target.actualModelName,
+          requiredCapabilities: reqCaps,
+        }).catch(() => undefined);
+        if (compat?.warnings?.length) {
+          compatibilityWarnings = compat.warnings;
+        }
+      }
+
+      // Strictly enforce external media consent whenever an image attachment
+      // is destined for a non-local provider, across both Direct and Auto.
+      if (
+        currentHasImages &&
+        !isLocalTarget &&
+        input.allowExternalMedia !== true
+      ) {
+        throw new DurableJobExecutionError(
+          false,
+          'external-media-consent-required',
+          `External media consent is required before sending image attachments to provider "${resolvedProviderId}".`
+        );
+      }
+      if (
+        historyHasImages &&
+        !isLocalTarget &&
+        input.allowExternalMedia !== true
+      ) {
+        for (const msg of prepared.ollamaMessages) {
+          if (msg.images?.length) {
+            delete msg.images;
+          }
+        }
+        for (const msg of prepared.pluginMessages) {
+          if (msg.images?.length) {
+            delete msg.images;
+          }
+        }
+        compatibilityWarnings.push(
+          `Stripped prior-turn image attachments before calling external provider "${resolvedProviderId}" because external media consent was not granted.`
+        );
+      }
+
       await emitProgress(
         input,
         'selecting_model',
@@ -784,7 +990,9 @@ class DurableChatGenerationService {
         `a${context.attemptCount}:model`,
         {
           model: prepared.target.actualModelName,
-          providerId: prepared.target.providerId ?? 'ollama',
+          providerId: resolvedProviderId,
+          executionMode: effectiveMode,
+          ...(autoRoutingInfo ? { routingDecision: autoRoutingInfo } : {}),
         }
       );
       await context.assertSideEffectAllowed();
@@ -795,17 +1003,34 @@ class DurableChatGenerationService {
         `a${context.attemptCount}:exec`,
         {
           model: prepared.target.actualModelName,
-          providerId: prepared.target.providerId ?? 'ollama',
+          providerId: resolvedProviderId,
+          executionMode: effectiveMode,
         }
       );
       // Provider calls are at-least-once across a worker crash. Application
       // effects below are keyed by assistantMessageId and remain idempotent.
-      const generated = await streamGeneratedAssistant(
-        input,
-        prepared,
-        context,
-        toolContext
-      );
+      let generated: GeneratedAssistant;
+      try {
+        generated = await streamGeneratedAssistant(
+          input,
+          prepared,
+          context,
+          toolContext
+        );
+      } catch (err) {
+        if (err instanceof DurableJobExecutionError || context.signal.aborted) {
+          throw err;
+        }
+        const classified = classifyProviderError(err, {
+          providerId: resolvedProviderId,
+          model: prepared.target.actualModelName,
+        });
+        throw new DurableJobExecutionError(
+          classified.details.retryable,
+          toSafeJobCode(classified.details.category),
+          classified.message
+        );
+      }
       await context.assertSideEffectAllowed();
       const authoritative = await chatService.getSession(
         input.sessionId,
@@ -824,7 +1049,17 @@ class DurableChatGenerationService {
           'The assistant message identity is already in use'
         );
       }
-      const metadataExtras: Record<string, unknown> = {};
+      const metadataExtras: Record<string, unknown> = {
+        executionMode: effectiveMode,
+        providerId: resolvedProviderId,
+        model: prepared.target.actualModelName,
+      };
+      if (autoRoutingInfo) {
+        metadataExtras.routingDecision = autoRoutingInfo;
+      }
+      if (compatibilityWarnings.length > 0) {
+        metadataExtras.compatibilityWarnings = compatibilityWarnings;
+      }
       if (webSearchSources?.length) {
         metadataExtras.webSearchSources = webSearchSources;
       }
@@ -839,12 +1074,28 @@ class DurableChatGenerationService {
       if (input.compare) {
         metadataExtras.compareGroup = input.userMessageId;
       }
+      if (workspaceSnapshot?.workTaskId) {
+        metadataExtras.workTaskId = workspaceSnapshot.workTaskId;
+        const freshTask = await workTaskService
+          .getTaskDetail(workspaceSnapshot.workTaskId, input.actorUserId)
+          .catch(() => null);
+        if (freshTask?.previewUrl) {
+          metadataExtras.previewUrl = freshTask.previewUrl;
+        }
+        if (freshTask?.previewStatus) {
+          metadataExtras.previewStatus = freshTask.previewStatus;
+        }
+      }
       assistant = {
         id: input.assistantMessageId,
         role: 'assistant' as const,
         content: generated.content,
         thinking: generated.thinking,
-        model: input.modelOverride?.model ?? authoritative.model,
+        model:
+          input.modelOverride?.model ??
+          (effectiveMode === 'auto'
+            ? prepared.target.actualModelName
+            : authoritative.model),
         timestamp: Date.now(),
         statistics: extractStatistics(generated.response),
         providerMetadata:

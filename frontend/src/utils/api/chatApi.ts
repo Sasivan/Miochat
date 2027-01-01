@@ -24,6 +24,7 @@ import type {
   SessionFolder,
   PromptQueueEntry,
 } from '@/types';
+import type { WorkCapabilities, WorkFileEntry, WorkTask } from '@/types/work';
 import { isDemoMode } from '@/utils/demoMode';
 import { API_BASE_URL } from '@/utils/config';
 import { api, createDemoResponse, logger } from './client';
@@ -50,6 +51,19 @@ export interface CompactionConfig {
   model: string;
   /** Custom prompt; empty string means the built-in prompt. */
   prompt: string;
+}
+
+/** Snapshot of the persistent Work project workspace attached to a chat session. */
+export interface ChatWorkspaceSnapshot {
+  enabled: boolean;
+  workTaskId?: string;
+  task?: WorkTask;
+  path: string;
+  files: WorkFileEntry[];
+  runtimeAvailable: boolean;
+  runtimeKind: 'docker' | 'kubernetes' | 'local';
+  runtimeError?: string;
+  toolchains?: WorkCapabilities['toolchains'];
 }
 
 export const chatApi = {
@@ -544,5 +558,73 @@ export const chatApi = {
       );
     }
     return api.put('/chat/compaction-config', update).then(res => res.data);
+  },
+
+  // Persistent project workspace attached to a chat session
+  getSessionWorkspace: (
+    sessionId: string,
+    path = '.'
+  ): Promise<ApiResponse<ChatWorkspaceSnapshot>> => {
+    if (isDemoMode()) {
+      return createDemoResponse<ChatWorkspaceSnapshot>({
+        enabled: false,
+        path,
+        files: [],
+        runtimeAvailable: false,
+        runtimeKind: 'local',
+        runtimeError: 'Project workspaces are unavailable in demo mode.',
+      });
+    }
+    return api
+      .get(`/chat/sessions/${encodeURIComponent(sessionId)}/workspace`, {
+        params: { path },
+      })
+      .then(res => res.data);
+  },
+
+  setSessionWorkspace: (
+    sessionId: string,
+    enabled: boolean,
+    options: { deleteTask?: boolean } = {}
+  ): Promise<ApiResponse<ChatWorkspaceSnapshot>> => {
+    if (isDemoMode()) {
+      return createDemoResponse<ChatWorkspaceSnapshot>(
+        {
+          enabled: false,
+          path: '.',
+          files: [],
+          runtimeAvailable: false,
+          runtimeKind: 'local',
+          runtimeError: 'Project workspaces are unavailable in demo mode.',
+        },
+        false
+      );
+    }
+    return api
+      .post(`/chat/sessions/${encodeURIComponent(sessionId)}/workspace`, {
+        enabled,
+        ...(options.deleteTask ? { deleteTask: true } : {}),
+      })
+      .then(res => res.data);
+  },
+
+  deleteSessionWorkspace: (
+    sessionId: string,
+    options: { deleteTask?: boolean } = {}
+  ): Promise<ApiResponse<ChatWorkspaceSnapshot>> => {
+    if (isDemoMode()) {
+      return createDemoResponse<ChatWorkspaceSnapshot>({
+        enabled: false,
+        path: '.',
+        files: [],
+        runtimeAvailable: false,
+        runtimeKind: 'local',
+      });
+    }
+    return api
+      .delete(`/chat/sessions/${encodeURIComponent(sessionId)}/workspace`, {
+        params: options.deleteTask ? { deleteTask: 'true' } : undefined,
+      })
+      .then(res => res.data);
   },
 };

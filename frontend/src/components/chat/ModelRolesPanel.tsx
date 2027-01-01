@@ -50,8 +50,14 @@ function deploymentMeetsRole(
 ): boolean {
   if (d.availability !== 'available') return false;
   for (const cap of role.requiredCapabilities) {
-    if (cap === 'vision' && !d.capabilities.inputModalities.includes('image')) {
-      return false;
+    if (cap === 'vision') {
+      if (d.capabilities.vision?.supported === false) return false;
+      if (
+        d.capabilities.vision?.supported !== true &&
+        !d.capabilities.inputModalities.includes('image')
+      ) {
+        return false;
+      }
     }
     if (
       cap === 'audio_in' &&
@@ -361,6 +367,25 @@ export const ModelRolesPanel: React.FC = () => {
                     {eligibleDeployments.length} eligible deployment
                     {eligibleDeployments.length === 1 ? '' : 's'}
                   </p>
+                  {role.backupStatus === 'single_model_no_backup' && (
+                    <p className='text-[10px] text-amber-700 dark:text-amber-300'>
+                      No backup available (single eligible model)
+                    </p>
+                  )}
+                  {role.compatibilityWarnings &&
+                    role.compatibilityWarnings.length > 0 && (
+                      <ul className='space-y-0.5 text-[10px] text-amber-700 dark:text-amber-300'>
+                        {role.compatibilityWarnings.map((warning, idx) => (
+                          <li key={idx}>Warning: {warning}</li>
+                        ))}
+                      </ul>
+                    )}
+                  {role.recommendationReasons.length > 0 && (
+                    <p className='text-[10px] text-ink-muted'>
+                      Basis:{' '}
+                      {role.recommendationReasons.slice(0, 4).join(' · ')}
+                    </p>
+                  )}
                 </div>
 
                 <div className='flex items-center gap-1.5'>

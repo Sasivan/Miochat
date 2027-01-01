@@ -16,6 +16,7 @@
  */
 
 import workUsageService from './workUsageService.js';
+import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { getWorkPersistence } from '../platform/workPersistence/index.js';
@@ -51,6 +52,7 @@ import workPreviewProxyService, {
 } from './workPreviewProxyService.js';
 import workTaskService from './workTaskService.js';
 import { KubernetesWorkRuntimeDriver } from './workKubernetesDriver.js';
+import { LocalProcessWorkRuntimeDriver } from './workLocalDriver.js';
 import {
   DockerWorkRuntimeDriver,
   type DiscoveredWorkContainer,
@@ -638,10 +640,17 @@ type PreviewLaunch =
     };
 
 interface PreviewDetection {
-  kind: 'npm' | 'static' | 'none' | 'ambiguous';
+  kind: 'npm' | 'python' | 'static' | 'none' | 'ambiguous';
   workdir?: string;
   /** `as-is`: the dev script already listens on 0.0.0.0 and the preview port. */
-  runner?: 'standard' | 'next' | 'as-is';
+  runner?:
+    | 'standard'
+    | 'next'
+    | 'as-is'
+    | 'python-uvicorn'
+    | 'python-django'
+    | 'python-script';
+  entryFile?: string;
   candidates?: string[];
 }
 
@@ -669,7 +678,7 @@ const isPreviewOnlyPresence = (member: string): boolean =>
 
 export class WorkRuntimeService {
   readonly driver: WorkRuntimeDriver;
-  readonly runtimeKind: 'docker' | 'kubernetes';
+  readonly runtimeKind: 'docker' | 'kubernetes' | 'local';
   readonly image = config.image;
   readonly previewPort = config.previewPort;
   readonly limits = {
@@ -3406,7 +3415,7 @@ export class WorkRuntimeService {
             const previewLaunch: PreviewLaunch = previewCommand
               ? {
                   kind: 'shell',
-                  workdir: '/workspace',
+                  workdir: this.workspaceRootForTask(task),
                   command: previewCommand,
                 }
               : await this.detectPreviewLaunch(task, signal);
@@ -3468,10 +3477,20 @@ export class WorkRuntimeService {
     }
   }
 
+  private workspaceRootForTask(task: WorkTaskRecord): string {
+    return this.driver.getWorkspaceRoot?.(task) || '/workspace';
+  }
+
+  private previewPortForTask(task: WorkTaskRecord): number {
+    return this.driver.getPreviewPort?.(task) ?? config.previewPort;
+  }
+
   private async detectPreviewLaunch(
     task: WorkTaskRecord,
     signal?: AbortSignal
   ): Promise<PreviewLaunch> {
+    const workspaceRoot = this.workspaceRootForTask(task);
+    const previewPort = this.previewPortForTask(task);
     try {
       const result = await this.driver.exec(
         task,
@@ -3480,8 +3499,8 @@ export class WorkRuntimeService {
           '-e',
           PREVIEW_TARGET_SCRIPT,
           '--',
-          '/workspace',
-          String(config.previewPort),
+          workspaceRoot,
+          String(previewPort),
         ],
         {
           acceptFailure: true,
@@ -3501,7 +3520,9 @@ export class WorkRuntimeService {
       const detection = parseJsonOutput<PreviewDetection>(result.stdout);
       if (
         !detection ||
-        !['npm', 'static', 'none', 'ambiguous'].includes(detection.kind)
+        !['npm', 'python', 'static', 'none', 'ambiguous'].includes(
+          detection.kind
+        )
       ) {
         throw new WorkRuntimeError(
           'Workspace preview detection returned an invalid response.',
@@ -3511,7 +3532,7 @@ export class WorkRuntimeService {
       }
       if (detection.kind === 'none') {
         throw new WorkRuntimeError(
-          'No previewable app was found. Add an index.html file or a package.json dev script, or enter a custom start command.',
+          'No previewable app was found. Add an index.html file, a package.json dev script, or a Python server entrypoint, or enter a custom start command.',
           422,
           'WORK_PREVIEW_NOT_FOUND'
         );
@@ -3519,12 +3540,12 @@ export class WorkRuntimeService {
       if (detection.kind === 'ambiguous') {
         const candidates = (detection.candidates || []).slice(0, 8).join(', ');
         throw new WorkRuntimeError(
-          `More than one previewable app was found${candidates ? `: ${candidates}` : ''}. Custom commands run from /workspace, so select the intended app with a command such as "cd <app-directory> && npm run dev".`,
+          `More than one previewable app was found${candidates ? `: ${candidates}` : ''}. Custom commands run from the workspace root, so select the intended app with a command such as "cd <app-directory> && npm run dev".`,
           422,
           'WORK_PREVIEW_AMBIGUOUS'
         );
       }
-      if (!isSafePreviewWorkdir(detection.workdir)) {
+      if (!isSafePreviewWorkdir(detection.workdir, workspaceRoot)) {
         throw new WorkRuntimeError(
           'Workspace preview detection returned an unsafe working directory.',
           500,
@@ -3533,6 +3554,28 @@ export class WorkRuntimeService {
       }
       if (detection.kind === 'static') {
         return { kind: 'static', workdir: detection.workdir };
+      }
+      if (detection.kind === 'python') {
+        const entryFile = detection.entryFile || 'app.py';
+        if (!/^[A-Za-z0-9_.-]+$/.test(entryFile)) {
+          throw new WorkRuntimeError(
+            'Workspace preview detection returned an unsafe Python entrypoint.',
+            500,
+            'WORK_HELPER_INVALID_RESPONSE'
+          );
+        }
+        const moduleName = entryFile.replace(/\.py$/i, '');
+        const command =
+          detection.runner === 'python-django'
+            ? `python3 manage.py runserver 0.0.0.0:${previewPort}`
+            : detection.runner === 'python-uvicorn'
+              ? `python3 -m uvicorn ${moduleName}:app --host 0.0.0.0 --port ${previewPort}`
+              : `python3 ${entryFile}`;
+        return {
+          kind: 'shell',
+          workdir: detection.workdir,
+          command,
+        };
       }
       if (
         detection.runner !== undefined &&
@@ -3555,8 +3598,8 @@ export class WorkRuntimeService {
           detection.runner === 'as-is'
             ? 'npm run dev'
             : detection.runner === 'next'
-              ? `npm run dev -- --hostname 0.0.0.0 --port ${config.previewPort}`
-              : `npm run dev -- --host 0.0.0.0 --port ${config.previewPort}`,
+              ? `npm run dev -- --hostname 0.0.0.0 --port ${previewPort}`
+              : `npm run dev -- --host 0.0.0.0 --port ${previewPort}`,
       };
     } catch (error) {
       try {
@@ -3579,32 +3622,35 @@ export class WorkRuntimeService {
     url: string;
     endpoint: { host: string; port: number };
   }> {
+    const previewPort = this.previewPortForTask(task);
     try {
       const launch = await this.driver.exec(
         task,
         [
           '/bin/bash',
           '-lc',
-          `if [ -s /tmp/libre-work-preview.pid ] &&
-            kill -0 "$(cat /tmp/libre-work-preview.pid)" 2>/dev/null; then
+          `pidfile="\${WORK_PREVIEW_PID_FILE:-/tmp/libre-work-preview.pid}"
+         logfile="\${WORK_PREVIEW_LOG_FILE:-/tmp/libre-work-preview.log}"
+         if [ -s "$pidfile" ] &&
+            kill -0 "$(cat "$pidfile")" 2>/dev/null; then
            exit 17
          fi
          if [ "$1" = "static" ]; then
            nohup setsid node -e "$2" -- "$3" \
-             > /tmp/libre-work-preview.log 2>&1 < /dev/null &
+             > "$logfile" 2>&1 < /dev/null &
          elif [ "$1" = "shell" ]; then
            nohup setsid /bin/bash -lc "$2" \
-             > /tmp/libre-work-preview.log 2>&1 < /dev/null &
+             > "$logfile" 2>&1 < /dev/null &
          else
            exit 18
          fi
-         echo $! > /tmp/libre-work-preview.pid`,
+         echo $! > "$pidfile"`,
           '--',
           previewLaunch.kind,
           previewLaunch.kind === 'static'
             ? STATIC_PREVIEW_SERVER_SCRIPT
             : previewLaunch.command,
-          String(config.previewPort),
+          String(previewPort),
         ],
         {
           workdir: previewLaunch.workdir,
@@ -3625,13 +3671,7 @@ export class WorkRuntimeService {
       while (true) {
         const readiness = await this.driver.exec(
           task,
-          [
-            'node',
-            '-e',
-            PREVIEW_READY_SCRIPT,
-            '--',
-            String(config.previewPort),
-          ],
+          ['node', '-e', PREVIEW_READY_SCRIPT, '--', String(previewPort)],
           {
             acceptFailure: true,
             timeoutMs: 2_000,
@@ -3650,7 +3690,7 @@ export class WorkRuntimeService {
         if (Date.now() >= deadline) {
           throw await this.previewStartError(
             task,
-            `Preview did not listen on port ${config.previewPort} within ${PREVIEW_READY_TIMEOUT_MS / 1000} seconds.`
+            `Preview did not listen on port ${previewPort} within ${PREVIEW_READY_TIMEOUT_MS / 1000} seconds.`
           );
         }
         await waitForAbortSignal(
@@ -3697,7 +3737,7 @@ export class WorkRuntimeService {
       [
         '/bin/bash',
         '-lc',
-        'tail -c 4000 /tmp/libre-work-preview.log 2>/dev/null || true',
+        'tail -c 4000 "${WORK_PREVIEW_LOG_FILE:-/tmp/libre-work-preview.log}" 2>/dev/null || true',
       ],
       { acceptFailure: true, timeoutMs: 5_000, maxOutputChars: 4_000 }
     );
@@ -3773,9 +3813,10 @@ export class WorkRuntimeService {
     signal?: AbortSignal
   ): Promise<'ready' | 'alive' | 'dead' | 'absent'> {
     if ((await this.driver.runtimeState(task)) !== 'running') return 'absent';
+    const previewPort = this.previewPortForTask(task);
     const readiness = await this.driver.exec(
       task,
-      ['node', '-e', PREVIEW_READY_SCRIPT, '--', String(config.previewPort)],
+      ['node', '-e', PREVIEW_READY_SCRIPT, '--', String(previewPort)],
       {
         acceptFailure: true,
         timeoutMs: 2_000,
@@ -4413,7 +4454,10 @@ function parseJsonOutput<T>(output: string): T {
   }
 }
 
-function isSafePreviewWorkdir(value: unknown): value is string {
+function isSafePreviewWorkdir(
+  value: unknown,
+  root = '/workspace'
+): value is string {
   if (
     typeof value !== 'string' ||
     value.length > 4096 ||
@@ -4421,9 +4465,18 @@ function isSafePreviewWorkdir(value: unknown): value is string {
   ) {
     return false;
   }
+  let normalizedRoot = root;
+  try {
+    normalizedRoot = fs.realpathSync(root);
+  } catch {
+    normalizedRoot = path.posix.normalize(root);
+  }
   return (
     path.posix.normalize(value) === value &&
-    (value === '/workspace' || value.startsWith('/workspace/'))
+    (value === normalizedRoot ||
+      value.startsWith(normalizedRoot + '/') ||
+      value === '/workspace' ||
+      value.startsWith('/workspace/'))
   );
 }
 
@@ -4448,7 +4501,7 @@ exit "$status"
 const COMMON_PATH_GUARD = String.raw`
 const fs = require('node:fs');
 const path = require('node:path');
-const root = '/workspace';
+const root = process.env.WORK_WORKSPACE_ROOT || '/workspace';
 const rootReal = fs.realpathSync(root);
 const inside = candidate => candidate === rootReal || candidate.startsWith(rootReal + path.sep);
 const rel = process.argv[1] || '.';
@@ -4459,7 +4512,7 @@ if (!inside(target)) throw new Error('Path escapes workspace');
 const VALIDATE_GIT_REPOSITORY_PATHS_SCRIPT = String.raw`
 const fs = require('node:fs');
 const path = require('node:path');
-const root = fs.realpathSync('/workspace');
+const root = fs.realpathSync(process.env.WORK_WORKSPACE_ROOT || '/workspace');
 const inside = candidate => candidate === root || candidate.startsWith(root + path.sep);
 for (const candidate of process.argv.slice(1)) {
   let resolved;
@@ -4476,9 +4529,10 @@ const PREVIEW_READY_SCRIPT = String.raw`
 const fs = require('node:fs');
 const net = require('node:net');
 const port = Number(process.argv[1]);
+const pidFile = process.env.WORK_PREVIEW_PID_FILE || '/tmp/libre-work-preview.pid';
 let pid;
 try {
-  pid = Number(fs.readFileSync('/tmp/libre-work-preview.pid', 'utf8').trim());
+  pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
   if (!Number.isInteger(pid) || pid <= 0) process.exit(2);
   process.kill(pid, 0);
 } catch {
@@ -4573,6 +4627,33 @@ while (cursor < queue.length && cursor < 500) {
   if (entries.some(entry => entry.isFile() && entry.name === 'index.html')) {
     candidates.push({kind:'static', workdir:directory, depth, rank:1});
   }
+  const pyEntry = ['manage.py', 'app.py', 'main.py', 'server.py'].find(name =>
+    entries.some(entry => entry.isFile() && entry.name === name)
+  );
+  if (pyEntry) {
+    let pyRunner = 'python-script';
+    if (pyEntry === 'manage.py') {
+      pyRunner = 'python-django';
+    } else {
+      try {
+        const src = fs.readFileSync(path.join(directory, pyEntry), 'utf8').slice(0, 64000);
+        if (
+          (/from\s+fastapi\s+import|FastAPI\s*\(/.test(src)) &&
+          !/uvicorn\.run\s*\(/.test(src)
+        ) {
+          pyRunner = 'python-uvicorn';
+        }
+      } catch {}
+    }
+    candidates.push({
+      kind:'python',
+      workdir:directory,
+      depth,
+      rank:2,
+      runner:pyRunner,
+      entryFile:pyEntry
+    });
+  }
   for (const entry of entries) {
     if (
       !entry.isDirectory() ||
@@ -4598,8 +4679,14 @@ if (candidates.length === 0) {
   const rootStatic = candidates.filter(
     candidate => candidate.depth === 0 && candidate.rank === 1
   );
+  const rootPython = candidates.filter(
+    candidate => candidate.depth === 0 && candidate.rank === 2
+  );
   const nestedNpm = candidates.filter(
     candidate => candidate.depth > 0 && candidate.rank === 0
+  );
+  const nestedPython = candidates.filter(
+    candidate => candidate.depth > 0 && candidate.rank === 2
   );
   const nestedStatic = candidates.filter(
     candidate => candidate.depth > 0 && candidate.rank === 1
@@ -4609,9 +4696,13 @@ if (candidates.length === 0) {
       ? rootNpm
       : rootStatic.length > 0
         ? rootStatic
-        : nestedNpm.length > 0
-          ? nestedNpm
-          : nestedStatic;
+        : rootPython.length > 0
+          ? rootPython
+          : nestedNpm.length > 0
+            ? nestedNpm
+            : nestedPython.length > 0
+              ? nestedPython
+              : nestedStatic;
   pool.sort(
     (left, right) =>
       left.depth - right.depth ||
@@ -4630,7 +4721,8 @@ if (candidates.length === 0) {
     process.stdout.write(JSON.stringify({
       kind:best.kind,
       workdir:best.workdir,
-      ...(best.runner ? {runner:best.runner} : {})
+      ...(best.runner ? {runner:best.runner} : {}),
+      ...(best.entryFile ? {entryFile:best.entryFile} : {})
     }));
   }
 }
@@ -5478,14 +5570,16 @@ export function createWorkRuntimeDriver(
   const selected = backend?.trim() || 'docker';
   if (selected === 'docker') return new DockerWorkRuntimeDriver();
   if (selected === 'kubernetes') return new KubernetesWorkRuntimeDriver();
+  if (selected === 'local') return new LocalProcessWorkRuntimeDriver();
   throw new WorkRuntimeError(
-    `Unknown WORK_RUNTIME_BACKEND "${selected}". Use "docker" or "kubernetes".`,
+    `Unknown WORK_RUNTIME_BACKEND "${selected}". Use "docker", "kubernetes", or "local".`,
     503,
     'WORK_RUNTIME_BACKEND_INVALID'
   );
 }
 
 export { KubernetesWorkRuntimeDriver } from './workKubernetesDriver.js';
+export { LocalProcessWorkRuntimeDriver } from './workLocalDriver.js';
 
 export const workRuntimeService = new WorkRuntimeService(
   createWorkRuntimeDriver()

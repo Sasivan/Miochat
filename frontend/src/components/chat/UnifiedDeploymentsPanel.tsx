@@ -34,9 +34,10 @@ export const UnifiedDeploymentsPanel: React.FC = () => {
   const [availability, setAvailability] = useState('');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
-  const load = useCallback(async () => {
+  const handleRefresh = useCallback(async () => {
     setLoading(true);
     try {
+      await fusionApi.refreshCatalog({ forceRefresh: true }).catch(() => null);
       const res = await fusionApi.getCatalog({
         search: search.trim() || undefined,
         availability: availability || undefined,
@@ -110,7 +111,7 @@ export const UnifiedDeploymentsPanel: React.FC = () => {
         <Button
           variant='outline'
           size='sm'
-          onClick={() => void load()}
+          onClick={() => void handleRefresh()}
           disabled={loading}
         >
           <RefreshCw
@@ -123,7 +124,7 @@ export const UnifiedDeploymentsPanel: React.FC = () => {
       {snapshot && (
         <p className='text-xs text-ink-muted tabular-nums'>
           {snapshot.familyCount} model families · {snapshot.totalDeployments}{' '}
-          deployments ({snapshot.availableDeployments} available,{' '}
+          registered deployments ({snapshot.availableDeployments} available,{' '}
           {snapshot.unavailableDeployments} unavailable)
         </p>
       )}
@@ -208,11 +209,40 @@ export const UnifiedDeploymentsPanel: React.FC = () => {
                               : 'Unknown'}{' '}
                             · Pricing: {d.capabilities.pricing.tier} ·
                             Modalities:{' '}
-                            {d.capabilities.inputModalities.join(', ')}
+                            {d.capabilities.inputModalities.join(', ')} ·
+                            Status: {d.capabilities.verificationStatus}
                             {d.availabilityReason
                               ? ` · ${d.availabilityReason}`
                               : ''}
                           </p>
+                          <div className='flex flex-wrap gap-1 pt-0.5'>
+                            {d.capabilities.vision?.supported === true && (
+                              <span className='rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-ink-muted'>
+                                vision
+                              </span>
+                            )}
+                            {d.capabilities.coding?.supported === true && (
+                              <span className='rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-ink-muted'>
+                                coding
+                              </span>
+                            )}
+                            {d.capabilities.tools?.supported === true && (
+                              <span className='rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-ink-muted'>
+                                tools
+                              </span>
+                            )}
+                            {d.capabilities.reasoning?.supported === true && (
+                              <span className='rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-ink-muted'>
+                                reasoning
+                              </span>
+                            )}
+                            {d.capabilities.structuredOutput?.supported ===
+                              true && (
+                              <span className='rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-ink-muted'>
+                                structured
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
                     ))}

@@ -372,7 +372,9 @@
       "toolsOff": "Nechat model u této zprávy volat nástroje",
       "thinkingOn": "Přemýšlení zapnuto ({{level}})",
       "thinkingOff": "Přemýšlet před odpovědí",
-      "thinkingUpdateFailed": "Nastavení přemýšlení se nepodařilo aktualizovat"
+      "thinkingUpdateFailed": "Nastavení přemýšlení se nepodařilo aktualizovat",
+      "externalMediaConsent": "Send attached image(s) to {{target}}. Checked consent is required for external providers.",
+      "externalMediaConsentRequired": "Confirm external media consent before sending images to an external provider."
     },
     "session": {
       "new": "Nový chat",
@@ -501,7 +503,9 @@
     },
     "message": {
       "sources": "Zdroje",
-      "copyFailed": "Kopírování do schránky se nepodařilo"
+      "copyFailed": "Kopírování do schránky se nepodařilo",
+      "fallbackUsed": "Backup used",
+      "partialResult": "Partial result"
     },
     "toasts": {
       "chatCreated": "Nový chat vytvořen",
@@ -641,6 +645,17 @@
         "via": "{{model}} přes {{provider}}",
         "inputTokens": "Vstupní tokeny: {{tokens}}"
       }
+    },
+    "modes": {
+      "label": "Execution mode",
+      "direct": "Direct",
+      "auto": "Auto",
+      "decision": "Decision",
+      "fusion": "Fusion"
+    },
+    "progress": {
+      "submittingDecision": "Submitting task to Decision Supervisor...",
+      "submittingFusion": "Submitting task to Fusion parallel workers..."
     }
   },
   "sidebar": {
@@ -3566,6 +3581,10 @@
     "providerStatus": "Providers & Models",
     "configure": "Configure",
     "availableModels": "Available models",
+    "eligibleChatModels": "Eligible chat models",
+    "registeredDeployments": "Registered deployments",
+    "deploymentBreakdown": "{{available}} available · {{unavailable}} unavailable",
+    "localDeployments": "Local deployments",
     "localModels": "Local models",
     "activeProviders": "Active providers",
     "openModelCatalog": "Open Model Catalog",

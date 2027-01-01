@@ -93,6 +93,14 @@ import {
 } from './workTerminalServer.js';
 import { OllamaChatRequest, ChatSession } from './types/index.js';
 import { normalizeChatProviderSelection } from './utils/chatProviderSelection.js';
+import {
+  buildWorkspaceSystemPrompt,
+  getSessionWorkspaceSnapshot,
+  resolveOrCreateWorkspaceForSession,
+  setWorkspaceEnabledForSession,
+  type ChatWorkspaceSnapshot,
+} from './services/chatWorkIntegrationService.js';
+import workTaskService from './services/workTaskService.js';
 import workPreviewProxyService from './services/workPreviewProxyService.js';
 import { userModel } from './models/userModel.js';
 import {
@@ -112,6 +120,11 @@ import {
   SharedCapacityExceededError,
   type SharedCapacityReservation,
 } from './platform/coordination/sharedAdmission.js';
+import {
+  UploadValidationError,
+  validateImageAttachments,
+} from './services/gateway/uploadGuard.js';
+import { resolveAutoModelForChatTurn } from './services/gateway/fusionBridge.js';
 
 const chatRequestService = new ChatRequestService({
   chatGenerationService,
@@ -437,6 +450,9 @@ export function registerWebSocketServer(
             webSearch: webSearchRequested,
             tools: toolsRequested,
             toolSelection: toolSelectionRequested,
+            executionMode: rawExecutionMode,
+            allowExternalMedia: rawAllowExternalMedia,
+            workspaceEnabled: rawWorkspaceEnabled,
           } = message.data;
           if (!isPrivate && getPlatformRuntimeConfig().mode === 'team') {
             sendError(ws, {
@@ -447,6 +463,29 @@ export function registerWebSocketServer(
             });
             return;
           }
+          let validatedImages: string[] | undefined;
+          if (images !== undefined) {
+            try {
+              const sanitized = validateImageAttachments(images);
+              validatedImages = sanitized.length > 0 ? sanitized : undefined;
+            } catch (uploadErr) {
+              sendError(ws, {
+                error:
+                  uploadErr instanceof UploadValidationError
+                    ? uploadErr.message
+                    : 'Invalid image attachment.',
+                code:
+                  uploadErr instanceof UploadValidationError
+                    ? uploadErr.code
+                    : 'INVALID_ATTACHMENTS',
+                sessionId,
+              });
+              return;
+            }
+          }
+          const allowExternalMedia = rawAllowExternalMedia === true;
+          const wsExecutionMode: 'direct' | 'auto' =
+            rawExecutionMode === 'auto' ? 'auto' : 'direct';
           if (
             typeof assistantMessageId !== 'string' ||
             !assistantMessageId.trim()
@@ -501,7 +540,7 @@ export function registerWebSocketServer(
             'Backend: Received chat_stream for session:',
             sessionId,
             'with images:',
-            !!images,
+            !!validatedImages,
             'format:',
             !!format,
             'regenerate:',
@@ -509,21 +548,49 @@ export function registerWebSocketServer(
             'originalMessageId:',
             originalMessageId,
             'isPrivate:',
-            !!isPrivate
+            !!isPrivate,
+            'mode:',
+            wsExecutionMode
           );
 
           // For private sessions, skip database operations
           let session: ChatSession | undefined;
           if (isPrivate) {
+            let effectivePrivateModel = privateModel || 'private';
+            let effectivePrivateProvider = requestProviderSelection;
+            if (wsExecutionMode === 'auto') {
+              const autoRoute = await resolveAutoModelForChatTurn({
+                userId,
+                prompt: typeof content === 'string' ? content : '',
+                hasImages: Boolean(validatedImages?.length),
+                attachmentCount: validatedImages?.length ?? 0,
+              });
+              if (!autoRoute.selected) {
+                sendError(ws, {
+                  error:
+                    autoRoute.decision.warnings.join(' ') ||
+                    'No healthy configured model satisfies the Auto mode requirements.',
+                  sessionId,
+                });
+                return;
+              }
+              effectivePrivateModel = autoRoute.selected.model;
+              effectivePrivateProvider = {
+                providerType: autoRoute.selected.providerType ?? 'ollama',
+                ...(autoRoute.selected.providerId
+                  ? { providerId: autoRoute.selected.providerId }
+                  : {}),
+              };
+            }
             // Create a temporary in-memory session object for private mode
             session = {
               id: sessionId,
-              model: privateModel || 'private',
+              model: effectivePrivateModel,
               messages: [],
               title: 'Private Chat',
               createdAt: Date.now(),
               updatedAt: Date.now(),
-              ...requestProviderSelection,
+              ...effectivePrivateProvider,
             };
           } else {
             // Get session with user authentication
@@ -545,6 +612,50 @@ export function registerWebSocketServer(
               });
               return;
             }
+            if (wsExecutionMode === 'auto') {
+              const autoRoute = await resolveAutoModelForChatTurn({
+                userId,
+                prompt: typeof content === 'string' ? content : '',
+                hasImages: Boolean(validatedImages?.length),
+                attachmentCount: validatedImages?.length ?? 0,
+              });
+              if (!autoRoute.selected) {
+                sendError(ws, {
+                  error:
+                    autoRoute.decision.warnings.join(' ') ||
+                    'No healthy configured model satisfies the Auto mode requirements.',
+                  sessionId,
+                });
+                return;
+              }
+              session = {
+                ...session,
+                model: autoRoute.selected.model,
+                providerType: autoRoute.selected.providerType,
+                providerId: autoRoute.selected.providerId,
+              };
+            }
+          }
+          const wsWorkspaceEnabled =
+            typeof rawWorkspaceEnabled === 'boolean'
+              ? rawWorkspaceEnabled
+              : undefined;
+          let wsWorkspaceSnapshot: ChatWorkspaceSnapshot | undefined;
+          if (!isPrivate) {
+            if (wsWorkspaceEnabled === false) {
+              await setWorkspaceEnabledForSession(userId, sessionId, false);
+            } else if (
+              wsWorkspaceEnabled === true ||
+              session.settings?.workEnabled === true
+            ) {
+              await resolveOrCreateWorkspaceForSession(userId, sessionId, {
+                enableWorkspace: wsWorkspaceEnabled,
+              });
+              wsWorkspaceSnapshot = await getSessionWorkspaceSnapshot(
+                userId,
+                sessionId
+              );
+            }
           }
           throwIfChatGenerationCancelled(generationSignal);
 
@@ -556,7 +667,7 @@ export function registerWebSocketServer(
               {
                 role: 'user',
                 content,
-                images: images || undefined,
+                images: validatedImages || undefined,
               },
               userId
             );
@@ -574,7 +685,7 @@ export function registerWebSocketServer(
               id: `private-msg-${Date.now()}`,
               role: 'user',
               content,
-              images: images || undefined,
+              images: validatedImages || undefined,
               timestamp: Date.now(),
             });
           }
@@ -659,9 +770,12 @@ export function registerWebSocketServer(
             }
           }
           const withContextSources = (
-            metadata: Record<string, unknown> | undefined
+            metadata: Record<string, unknown> | undefined,
+            workspaceMeta?: Record<string, unknown>
           ): Record<string, unknown> | undefined => {
-            const extras: Record<string, unknown> = {};
+            const extras: Record<string, unknown> = {
+              ...(workspaceMeta ?? {}),
+            };
             if (webSearchSources?.length) {
               extras.webSearchSources = webSearchSources;
             }
@@ -706,7 +820,7 @@ export function registerWebSocketServer(
               messageHistory: messageHistory || [],
               regenerate,
               content,
-              images: images || undefined,
+              images: validatedImages || undefined,
               hasRelevantContext: searchHasRelevantContext,
               enhancedContent: searchEnhancedContent,
               signal: generationSignal,
@@ -723,9 +837,59 @@ export function registerWebSocketServer(
             shouldStreamPlugin,
           } = preparedGeneration;
 
+          const resolvedWsProviderId =
+            generationTarget.providerId ||
+            (activePlugin ? activePlugin.id : 'ollama');
+          const isWsLocalTarget =
+            resolvedWsProviderId === 'ollama' && !activePlugin;
+          const hasCurrentImages = Boolean(validatedImages?.length);
+          if (hasCurrentImages && !isWsLocalTarget && !allowExternalMedia) {
+            sendError(ws, {
+              error: `External media consent required before sending image attachments to provider "${resolvedWsProviderId}".`,
+              code: 'EXTERNAL_MEDIA_CONSENT_REQUIRED',
+              sessionId,
+            });
+            return;
+          }
+          if (!isWsLocalTarget && !allowExternalMedia) {
+            for (const msg of ollamaMessages) {
+              if (msg.images?.length) delete msg.images;
+            }
+            for (const msg of pluginMessages) {
+              if (msg.images?.length) delete msg.images;
+            }
+          }
+
+          if (wsWorkspaceSnapshot?.workTaskId) {
+            const wsPrompt = buildWorkspaceSystemPrompt(wsWorkspaceSnapshot);
+            if (wsPrompt) {
+              if (ollamaMessages[0]?.role === 'system') {
+                ollamaMessages[0] = {
+                  ...ollamaMessages[0],
+                  content: `${ollamaMessages[0].content}\n\n${wsPrompt}`,
+                };
+              } else {
+                ollamaMessages.unshift({ role: 'system', content: wsPrompt });
+              }
+              if (pluginMessages[0]?.role === 'system') {
+                pluginMessages[0] = {
+                  ...pluginMessages[0],
+                  content: `${pluginMessages[0].content}\n\n${wsPrompt}`,
+                };
+              } else {
+                pluginMessages.unshift({
+                  id: 'workspace-system',
+                  role: 'system',
+                  content: wsPrompt,
+                  timestamp: Date.now(),
+                });
+              }
+            }
+          }
+
           // Native tool loop: persisted sessions only (a private session must
           // not leave approvals, audit rows, or provider-bound side effects),
-          // gated by the tools feature and the turn's explicit request.
+          // gated by the tools feature or an active session workspace.
           let toolCatalog: ToolCatalog | undefined;
           // Profile-bound skills carry their own approval demands into the
           // turn's tool loop.
@@ -734,34 +898,50 @@ export function registerWebSocketServer(
             userId,
             ...(currentUser.role ? { role: currentUser.role } : {}),
           };
-          if (
+          const includeStandardTools =
             !isPrivate &&
             toolsRequested === true &&
-            (await actorCanUseTools(toolActor))
+            (await actorCanUseTools(toolActor));
+          if (
+            !isPrivate &&
+            (includeStandardTools || wsWorkspaceSnapshot?.workTaskId)
           ) {
-            const personaBindings = session.personaId
-              ? (await personaService.getPersonaById(session.personaId, userId))
-                  ?.bindings
-              : undefined;
+            const personaBindings =
+              includeStandardTools && session.personaId
+                ? (
+                    await personaService.getPersonaById(
+                      session.personaId,
+                      userId
+                    )
+                  )?.bindings
+                : undefined;
             // The turn's picker can narrow the offered tools, never widen
             // past the profile binding.
-            const requestedSelection = sanitizeRequestedToolSelection(
-              toolSelectionRequested
-            );
+            const requestedSelection = includeStandardTools
+              ? sanitizeRequestedToolSelection(toolSelectionRequested)
+              : undefined;
             const candidateCatalog = await buildToolCatalog(
               toolActor,
               { sessionId },
               {
-                builtinTools: intersectToolSelection(
-                  personaBindings?.builtin_tools,
-                  requestedSelection?.builtinTools
-                ),
-                serverIds: intersectToolSelection(
-                  personaBindings?.tool_server_ids,
-                  requestedSelection?.serverIds
-                ),
-                skillIds: personaBindings?.skill_ids,
-                collectionIds: personaBindings?.knowledge_collection_ids,
+                includeStandardTools,
+                ...(wsWorkspaceSnapshot?.workTaskId
+                  ? { workTaskId: wsWorkspaceSnapshot.workTaskId }
+                  : {}),
+                ...(includeStandardTools
+                  ? {
+                      builtinTools: intersectToolSelection(
+                        personaBindings?.builtin_tools,
+                        requestedSelection?.builtinTools
+                      ),
+                      serverIds: intersectToolSelection(
+                        personaBindings?.tool_server_ids,
+                        requestedSelection?.serverIds
+                      ),
+                      skillIds: personaBindings?.skill_ids,
+                      collectionIds: personaBindings?.knowledge_collection_ids,
+                    }
+                  : {}),
               }
             );
             if (candidateCatalog.tools.length > 0) {
@@ -825,6 +1005,9 @@ export function registerWebSocketServer(
                       assistantMessageId,
                       catalog: toolCatalog,
                       skillIds: toolSkillIds,
+                      ...(wsWorkspaceSnapshot?.workTaskId
+                        ? { maxRounds: 16 }
+                        : {}),
                       sink: toolSink,
                       signal: generationSignal,
                       startRound: (extension, tools) =>
@@ -947,6 +1130,19 @@ export function registerWebSocketServer(
                 (assistantContent || assistantThinking) &&
                 assistantMessageId
               ) {
+                const wsPluginMeta: Record<string, unknown> = {};
+                if (wsWorkspaceSnapshot?.workTaskId) {
+                  wsPluginMeta.workTaskId = wsWorkspaceSnapshot.workTaskId;
+                  const freshTask = await workTaskService
+                    .getTaskDetail(wsWorkspaceSnapshot.workTaskId, userId)
+                    .catch(() => null);
+                  if (freshTask?.previewUrl) {
+                    wsPluginMeta.previewUrl = freshTask.previewUrl;
+                  }
+                  if (freshTask?.previewStatus) {
+                    wsPluginMeta.previewStatus = freshTask.previewStatus;
+                  }
+                }
                 const completion =
                   await assistantCompletionService.completeAssistantMessage({
                     sessionId,
@@ -961,7 +1157,8 @@ export function registerWebSocketServer(
                     originalMessageId,
                     statistics: providerStatistics,
                     providerMetadata: withContextSources(
-                      assistantProviderMetadata
+                      assistantProviderMetadata,
+                      wsPluginMeta
                     ),
                     signal: generationSignal,
                   });
@@ -1068,6 +1265,7 @@ export function registerWebSocketServer(
               assistantMessageId,
               catalog: toolCatalog,
               skillIds: toolSkillIds,
+              ...(wsWorkspaceSnapshot?.workTaskId ? { maxRounds: 16 } : {}),
               sink: toolSink,
               signal: generationSignal,
               startRound: (extension, tools) =>
@@ -1142,6 +1340,23 @@ export function registerWebSocketServer(
 
           // Save the complete assistant message with the provided ID (skip for private sessions)
           if ((assistantContent || assistantThinking) && assistantMessageId) {
+            const wsOllamaMeta: Record<string, unknown> = {};
+            if (wsWorkspaceSnapshot?.workTaskId) {
+              wsOllamaMeta.workTaskId = wsWorkspaceSnapshot.workTaskId;
+              const freshTask = await workTaskService
+                .getTaskDetail(wsWorkspaceSnapshot.workTaskId, userId)
+                .catch(() => null);
+              if (freshTask?.previewUrl) {
+                wsOllamaMeta.previewUrl = freshTask.previewUrl;
+              }
+              if (freshTask?.previewStatus) {
+                wsOllamaMeta.previewStatus = freshTask.previewStatus;
+              }
+            }
+            const finalOllamaProviderMetadata = withContextSources(
+              ollamaToolMetadata,
+              wsOllamaMeta
+            );
             const completion =
               await assistantCompletionService.completeAssistantMessage({
                 sessionId,
@@ -1155,7 +1370,7 @@ export function registerWebSocketServer(
                 regenerate,
                 originalMessageId,
                 statistics: ollamaStatistics,
-                providerMetadata: withContextSources(ollamaToolMetadata),
+                providerMetadata: finalOllamaProviderMetadata,
                 signal: generationSignal,
               });
 
@@ -1212,8 +1427,8 @@ export function registerWebSocketServer(
                 timestamp: Date.now(),
                 messageId: assistantMessageId,
                 statistics: ollamaStatistics,
-                ...(withContextSources(ollamaToolMetadata)
-                  ? { providerMetadata: withContextSources(ollamaToolMetadata) }
+                ...(finalOllamaProviderMetadata
+                  ? { providerMetadata: finalOllamaProviderMetadata }
                   : {}),
                 ...completion.branchingFields,
               });

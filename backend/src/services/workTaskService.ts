@@ -256,6 +256,61 @@ export class WorkTaskService {
     );
   }
 
+  async createIdleTaskForChat(input: {
+    userId: string;
+    title: string;
+    model: string;
+    networkEnabled?: boolean;
+    provider?: WorkProviderSelection;
+    hostPath?: string;
+    policyId?: string;
+  }): Promise<WorkTaskDetail> {
+    return this.withUserLifecycleLease(input.userId, async assertHeld => {
+      await this.assertUserIsActive(input.userId);
+      const selectedProvider = normalizeProvider(
+        input.provider ?? { providerType: 'ollama' }
+      );
+      const taskId = randomUUID();
+      const compactId = taskId.replace(/-/g, '');
+      const now = Date.now();
+      const title = deriveTitle(input.title || 'Chat Project Workspace');
+      const selectedModel = cleanRequired(input.model || 'chat-workspace');
+      const networkEnabled = input.networkEnabled ?? true;
+      const taskRow: TaskRow = {
+        id: taskId,
+        user_id: input.userId,
+        title,
+        model: selectedModel,
+        provider_type: selectedProvider.providerType,
+        provider_id: selectedProvider.providerId || null,
+        status: 'idle',
+        network_enabled: networkEnabled ? 1 : 0,
+        volume_name: `libre-work-${compactId}`,
+        container_name: `libre-work-${compactId}`,
+        host_path: input.hostPath || null,
+        policy_id: input.policyId || null,
+        preview_url: null,
+        preview_status: 'stopped',
+        preview_upstream_host: null,
+        preview_upstream_port: null,
+        persona_id: null,
+        status_blurb: null,
+        is_agent: 0,
+        last_seen_at: now,
+        approvals_enabled: null,
+        created_at: now,
+        updated_at: now,
+      };
+      try {
+        await assertHeld();
+        await getWorkPersistence().createIdleTask(taskRow, workAdmissionLimits);
+      } catch (error) {
+        throw translatePersistenceError(error);
+      }
+      return this.requireTaskDetail(taskId, input.userId);
+    });
+  }
+
   private async createTaskWithRunWithLeaseHeld(
     userId: string,
     message: string,

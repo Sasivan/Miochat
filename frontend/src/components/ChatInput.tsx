@@ -33,7 +33,9 @@ import {
   BookOpen,
   Check,
   Columns2,
+  FolderCode,
   Layers,
+  PanelRight,
 } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { unlockTTSAudioPlayback } from '@/utils/ttsBatching';
@@ -112,7 +114,7 @@ const logger = createLogger('components:chat-input');
 // attach menu so the icon row never clips.
 const COMPACT_COMPOSER_WIDTH = 560;
 
-export type ComposerExecutionMode = 'chat' | 'decision' | 'fusion';
+export type ComposerExecutionMode = 'direct' | 'auto' | 'decision' | 'fusion';
 
 interface ChatInputProps {
   onSendMessage: (
@@ -126,6 +128,7 @@ interface ChatInputProps {
     executionMeta?: {
       mode: ComposerExecutionMode;
       allowExternalMedia: boolean;
+      workspaceEnabled?: boolean;
     }
   ) => void;
   onStopGeneration: () => void;
@@ -133,6 +136,10 @@ interface ChatInputProps {
   onOpenVoiceMode?: () => void;
   disabled?: boolean;
   supervisorBusy?: boolean;
+  workspaceEnabled?: boolean;
+  workspaceOpen?: boolean;
+  onToggleWorkspace?: () => void;
+  onOpenWorkspaceDrawer?: () => void;
 }
 
 export const ChatInput: React.FC<ChatInputProps> = ({
@@ -142,6 +149,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   onOpenVoiceMode,
   disabled = false,
   supervisorBusy = false,
+  workspaceEnabled = false,
+  workspaceOpen = false,
+  onToggleWorkspace,
+  onOpenWorkspaceDrawer,
 }) => {
   const { t } = useTranslation();
   const [message, setMessage] = useState('');
@@ -150,7 +161,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const [images, setImages] = useState<string[]>([]);
   const [allowExternalMedia, setAllowExternalMedia] = useState(false);
   const [executionMode, setExecutionMode] =
-    useState<ComposerExecutionMode>('chat');
+    useState<ComposerExecutionMode>('direct');
   const [format, setFormat] = useState<string | Record<string, unknown> | null>(
     null
   );
@@ -710,15 +721,29 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     }
   };
 
+  const isDirectLocalOllama =
+    executionMode === 'direct' &&
+    !activeModelEntry?.isPlugin &&
+    currentSession?.providerType !== 'plugin';
+  const requiresExternalConsent = images.length > 0 && !isDirectLocalOllama;
+  const isSupervisorMode =
+    executionMode === 'decision' || executionMode === 'fusion';
+  const targetProviderLabel =
+    executionMode === 'direct'
+      ? currentSession?.providerId ||
+        activeModelEntry?.name ||
+        t('chat.modes.direct')
+      : t(`chat.modes.${executionMode}`);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
 
     if (!message.trim()) return;
     if (isGenerating || supervisorBusy) {
-      // A second prompt during normal generation queues instead of being dropped.
+      // A second prompt during direct/auto generation queues instead of being dropped.
       if (
         !supervisorBusy &&
-        executionMode === 'chat' &&
+        !isSupervisorMode &&
         images.length === 0 &&
         !isPrivateSession &&
         currentSessionId
@@ -727,40 +752,32 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       }
       return;
     }
-    if (!sessionModelAvailable && executionMode === 'chat') {
+    if (executionMode === 'direct' && !sessionModelAvailable) {
       toast.error(t('chat.model.selectBeforeSending'));
       return;
     }
-    const requiresExternalConsent =
-      images.length > 0 &&
-      (executionMode !== 'chat' ||
-        Boolean(
-          activeModelEntry?.isPlugin ||
-          (currentSession?.providerType === 'plugin' &&
-            currentSession?.providerId !== 'ollama')
-        ));
+    if (executionMode === 'auto' && models.length === 0) {
+      toast.error(t('chat.model.selectBeforeSending'));
+      return;
+    }
     if (requiresExternalConsent && !allowExternalMedia) {
-      toast.error(
-        'Please confirm external media consent before sending attached images to an external provider.'
-      );
+      toast.error(t('chat.input.externalMediaConsentRequired'));
       return;
     }
 
     const toolsRequest =
-      isPrivateSession || isDecisionModel || executionMode !== 'chat'
+      isPrivateSession || isDecisionModel || isSupervisorMode
         ? {}
         : composerToolsRequest(composerTools);
     const compareTargets =
-      isPrivateSession || isDecisionModel || executionMode !== 'chat'
+      isPrivateSession || isDecisionModel || isSupervisorMode
         ? []
         : compareTargetsFromKeys(models, compareKeys);
     onSendMessage(
       message.trim(),
       images.length > 0 ? images : undefined,
-      isDecisionModel || executionMode !== 'chat'
-        ? undefined
-        : format || undefined,
-      executionMode === 'chat' && webSearchOffered && webSearchActive
+      isDecisionModel || isSupervisorMode ? undefined : format || undefined,
+      !isSupervisorMode && webSearchOffered && webSearchActive
         ? true
         : undefined,
       toolsRequest.tools,
@@ -769,6 +786,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       {
         mode: executionMode,
         allowExternalMedia,
+        workspaceEnabled: Boolean(workspaceEnabled),
       }
     );
     setMessage('');
@@ -964,42 +982,34 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 setImages(next);
                 if (next.length === 0) setAllowExternalMedia(false);
               }}
-              maxImages={5}
+              maxImages={10}
               sessionId={currentSession?.id}
               disabled={disabled}
             />
-            {images.length > 0 &&
-              (executionMode !== 'chat' ||
-                Boolean(
-                  activeModelEntry?.isPlugin ||
-                  (currentSession?.providerType === 'plugin' &&
-                    currentSession?.providerId !== 'ollama')
-                )) && (
-                <label
-                  data-testid='external-media-consent'
-                  className='mt-2.5 flex cursor-pointer items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-50/60 px-2.5 py-2 text-[11px] text-amber-900 dark:bg-amber-950/30 dark:text-amber-200'
-                >
-                  <input
-                    type='checkbox'
-                    checked={allowExternalMedia}
-                    onChange={e => setAllowExternalMedia(e.target.checked)}
-                    className='mt-0.5 rounded border-amber-500/50 text-primary-600 focus:ring-primary-500'
-                  />
-                  <span>
-                    I consent to transmitting the attached image(s) to{' '}
-                    <strong>
-                      {currentSession?.providerId ||
-                        activeModelEntry?.name ||
-                        'the selected external provider'}
-                    </strong>
-                    . Images will not be sent externally unless checked.
-                  </span>
-                </label>
-              )}
             {!isDecisionModel && (
               <StructuredOutput format={format} onFormatChange={setFormat} />
             )}
           </div>
+        )}
+
+        {/* External Media Consent Banner (always visible when attached images may route externally) */}
+        {requiresExternalConsent && (
+          <label
+            data-testid='external-media-consent'
+            className='mb-2 flex cursor-pointer items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-50/75 px-3 py-2 text-[11px] text-amber-900 dark:bg-amber-950/35 dark:text-amber-200'
+          >
+            <input
+              type='checkbox'
+              checked={allowExternalMedia}
+              onChange={e => setAllowExternalMedia(e.target.checked)}
+              className='mt-0.5 rounded border-amber-500/50 text-primary-600 focus:ring-primary-500'
+            />
+            <span>
+              {t('chat.input.externalMediaConsent', {
+                target: targetProviderLabel,
+              })}
+            </span>
+          </label>
         )}
 
         {/* Main Input Area - Unified Input Bar */}
@@ -1410,10 +1420,69 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     />
                   )}
 
-                  {/* Compact execution mode selector: Chat / Decision / Fusion */}
-                  {!isPrivateSession && !isDecisionModel && (
+                  {/* Project Workspace toggle and drawer shortcut */}
+                  {!isPrivateSession &&
+                    !isDecisionModel &&
+                    onToggleWorkspace && (
+                      <div className='flex items-center gap-0.5'>
+                        <Button
+                          type='button'
+                          variant='ghost'
+                          size='sm'
+                          data-testid='composer-workspace-toggle'
+                          onClick={onToggleWorkspace}
+                          aria-pressed={workspaceEnabled}
+                          title={
+                            workspaceEnabled
+                              ? t('chat.workspace.toggleOn')
+                              : t('chat.workspace.toggleOff')
+                          }
+                          aria-label={
+                            workspaceEnabled
+                              ? t('chat.workspace.toggleOn')
+                              : t('chat.workspace.toggleOff')
+                          }
+                          className={cn(
+                            'h-8 shrink-0 gap-1 rounded-full px-2 text-[11px] font-medium transition-colors',
+                            workspaceEnabled
+                              ? 'bg-primary-50 text-primary-600 dark:bg-primary-900/25 dark:text-primary-400'
+                              : 'text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-dark-600 dark:hover:bg-dark-200 dark:hover:text-gray-100'
+                          )}
+                        >
+                          <FolderCode className='h-3.5 w-3.5 shrink-0' />
+                          <span className='hidden sm:inline'>
+                            {t('chat.workspace.shortLabel')}
+                          </span>
+                        </Button>
+                        {(workspaceEnabled ||
+                          Boolean(currentSession?.settings?.workTaskId)) &&
+                          onOpenWorkspaceDrawer && (
+                            <Button
+                              type='button'
+                              variant='ghost'
+                              size='sm'
+                              data-testid='composer-workspace-drawer-btn'
+                              onClick={onOpenWorkspaceDrawer}
+                              aria-pressed={workspaceOpen}
+                              title={t('chat.workspace.openDrawer')}
+                              aria-label={t('chat.workspace.openDrawer')}
+                              className={cn(
+                                'h-8 w-8 shrink-0 rounded-full p-0 transition-colors',
+                                workspaceOpen
+                                  ? 'bg-primary-50 text-primary-600 dark:bg-primary-900/25 dark:text-primary-400'
+                                  : 'text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-dark-600 dark:hover:bg-dark-200 dark:hover:text-gray-100'
+                              )}
+                            >
+                              <PanelRight className='h-3.5 w-3.5' />
+                            </Button>
+                          )}
+                      </div>
+                    )}
+
+                  {/* Compact execution mode selector: Direct / Auto / Decision / Fusion */}
+                  {!isDecisionModel && (
                     <select
-                      aria-label='Execution mode'
+                      aria-label={t('chat.modes.label')}
                       data-testid='composer-execution-mode'
                       value={executionMode}
                       onChange={e =>
@@ -1423,9 +1492,18 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       }
                       className='h-8 rounded-full border border-black/[0.07] bg-surface/80 px-2.5 text-[11px] font-medium text-ink focus-visible:outline-2 focus-visible:outline-primary-500 dark:border-white/10 dark:bg-dark-200/80'
                     >
-                      <option value='chat'>Chat</option>
-                      <option value='decision'>Decision</option>
-                      <option value='fusion'>Fusion</option>
+                      <option value='direct'>{t('chat.modes.direct')}</option>
+                      <option value='auto'>{t('chat.modes.auto')}</option>
+                      {!isPrivateSession && (
+                        <>
+                          <option value='decision'>
+                            {t('chat.modes.decision')}
+                          </option>
+                          <option value='fusion'>
+                            {t('chat.modes.fusion')}
+                          </option>
+                        </>
+                      )}
                     </select>
                   )}
 
@@ -1579,7 +1657,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   )}
 
                   {/* Send/Stop Button - Integrated Right */}
-                  {isGenerating ? (
+                  {isGenerating || supervisorBusy ? (
                     <Button
                       type='button'
                       variant='ghost'
@@ -1603,7 +1681,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       variant='primary'
                       size='sm'
                       disabled={
-                        !message.trim() || disabled || !sessionModelAvailable
+                        !message.trim() ||
+                        disabled ||
+                        (executionMode === 'direct' &&
+                          !sessionModelAvailable) ||
+                        (executionMode === 'auto' && models.length === 0)
                       }
                       className={composerSendButtonClass}
                       title={t('chat.input.sendMessage')}

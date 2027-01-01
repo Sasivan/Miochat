@@ -52,117 +52,292 @@ export const NON_RETRYABLE_CATEGORIES: ReadonlySet<ProviderErrorCategory> =
     'safety_blocked',
   ]);
 
-const GATEWAY_ROUTING_PROVIDERS = new Set(['gemini', 'nvidia', 'openai']);
-
 export function isGatewayRoutingSupported(providerId?: string): boolean {
-  if (!providerId) return false;
-  return GATEWAY_ROUTING_PROVIDERS.has(providerId.trim().toLowerCase());
+  return Boolean(providerId && providerId.trim().length > 0);
 }
+
+export interface TaskPlanContext {
+  hasImages?: boolean;
+  hasAudio?: boolean;
+  hasVideo?: boolean;
+  attachmentCount?: number;
+}
+
+export type TaskIntentLabel =
+  | 'small_talk'
+  | 'simple_factual'
+  | 'complex_reasoning'
+  | 'coding'
+  | 'debugging'
+  | 'image_analysis'
+  | 'image_generation'
+  | 'audio'
+  | 'video'
+  | 'research_synthesis'
+  | 'tool_using'
+  | 'structured_output'
+  | 'planning'
+  | 'creative_writing'
+  | 'long_context'
+  | 'general_chat';
 
 export interface TaskPlan {
   taskCategory: TaskCategory;
+  intent: TaskIntentLabel;
+  secondaryCategories: TaskCategory[];
   requiredCapabilities: CapabilityName[];
   recommendedMode: DecisionRoutingMode;
   suggestFusion: boolean;
+  suggestSupervisor: boolean;
   complexity: 'simple' | 'moderate' | 'complex';
   rationale: string[];
   neverOverridesUserChoice: true;
 }
 
-export function planTask(prompt: string): TaskPlan {
+const SMALL_TALK_RE =
+  /^(hi|hello|hey|yo|good (morning|afternoon|evening)|thanks|thank you|ok|okay|cool|great|bye|goodbye|how are you)[!?. ]*$/i;
+const SIMPLE_FACTUAL_RE =
+  /^(what is|what's|who is|who's|when (is|was|did)|where is|capital of|define |how many )\b[^.;\n]{1,90}\??$/i;
+
+export function planTask(prompt: string, context?: TaskPlanContext): TaskPlan {
   const clean = prompt.trim();
   const lower = clean.toLowerCase();
   const requiredCapabilities = new Set<CapabilityName>(['text']);
+  const detectedCategories = new Set<TaskCategory>();
   const rationale: string[] = [];
-  let taskCategory: TaskCategory = 'general_chat';
 
-  if (
-    /\b(debug|stack ?trace|exception|bug|segfault|traceback|error:|fix this code)\b/i.test(
+  const hasVisionSignal =
+    Boolean(context?.hasImages) ||
+    /\b(image|screenshot|diagram|photo|ocr|chart|picture|visual|this pic|attached image)\b/i.test(
       lower
-    )
-  ) {
-    taskCategory = 'debugging';
-    requiredCapabilities.add('coding');
-    rationale.push('Detected debugging / error-analysis intent.');
-  } else if (
-    /\b(code|typescript|javascript|python|rust|refactor|implement|function|class|sql|regex|unit test)\b/i.test(
+    );
+  const hasImageGenSignal =
+    /\b(generate (an? )?(image|picture|photo|illustration|icon|logo|poster)|draw (an? )?|create (an? )?(image|illustration|artwork|logo|diagram image)|render (an? )?(image|photo))\b/i.test(
       lower
-    )
-  ) {
-    taskCategory = 'coding';
-    requiredCapabilities.add('coding');
-    rationale.push('Detected software engineering / code-generation intent.');
-  } else if (
+    );
+  const hasAudioSignal =
+    Boolean(context?.hasAudio) ||
+    /\b(audio|transcribe|voice|speech|podcast|whisper|tts|stt|recording)\b/i.test(
+      lower
+    );
+  const hasVideoSignal =
+    Boolean(context?.hasVideo) ||
+    /\b(video|mp4|mov|webm|frame[- ]by[- ]frame|watch this clip|analyze this video)\b/i.test(
+      lower
+    );
+  const hasDebugSignal =
+    /\b(debug|stack ?trace|exception|bug|segfault|traceback|error:|fix this code|not working)\b/i.test(
+      lower
+    );
+  const hasCodingSignal =
+    /\b(code|typescript|javascript|python|rust|go|java|c\+\+|html|css|animation|pygame|manim|matplotlib|refactor|implement|function(?!\s+calling\b)|class|sql|regex|unit test|script|recreate it as)\b/i.test(
+      lower
+    );
+  const hasMathSignal =
     /\b(integral|derivative|theorem|proof|equation|matrix|probability|calculate|algebra|calculus)\b/i.test(
       lower
-    )
-  ) {
-    taskCategory = 'mathematics';
-    requiredCapabilities.add('reasoning');
-    rationale.push('Detected mathematical / quantitative reasoning intent.');
-  } else if (
+    );
+  const hasResearchSignal =
     /\b(research|literature|compare sources|synthesize findings|citations|evidence|trade-?offs)\b/i.test(
       lower
-    )
-  ) {
-    taskCategory = 'research';
-    requiredCapabilities.add('reasoning');
-    rationale.push('Detected multi-source research / comparison intent.');
-  } else if (
-    /\b(image|screenshot|diagram|photo|ocr|chart|picture|visual)\b/i.test(lower)
-  ) {
-    taskCategory = 'vision_multimodal';
-    requiredCapabilities.add('vision');
-    rationale.push('Detected visual / multimodal inspection intent.');
-  } else if (
-    /\b(audio|transcribe|voice|speech|podcast|whisper|tts|stt)\b/i.test(lower)
-  ) {
-    taskCategory = 'audio';
-    rationale.push('Detected audio / speech task intent.');
-  } else if (
-    /\b(json|schema|structured output|yaml|extract fields|zod)\b/i.test(lower)
-  ) {
-    taskCategory = 'structured_output';
-    requiredCapabilities.add('structured_output');
-    rationale.push('Detected structured output / schema constraint intent.');
-  } else if (/\b(call tool|function calling|mcp|agent tool)\b/i.test(lower)) {
-    taskCategory = 'tool_calling';
-    requiredCapabilities.add('tools');
-    rationale.push('Detected tool-calling execution intent.');
-  } else if (
+    );
+  const hasStructuredSignal =
+    /\b(json|schema|structured output|yaml|extract fields|zod)\b/i.test(lower);
+  const hasToolSignal =
+    /\b(call tool|function calling|mcp|agent tool|use (a|the) tool)\b/i.test(
+      lower
+    );
+  const hasPlanningSignal =
+    /\b(plan|roadmap|decompose|task breakdown|milestones|step-by-step plan|architecture plan)\b/i.test(
+      lower
+    );
+  const hasCreativeSignal =
     /\b(story|poem|essay|narrative|creative|screenplay|rewrite tone)\b/i.test(
       lower
-    )
-  ) {
-    taskCategory = 'creative_writing';
-    rationale.push('Detected creative writing intent.');
-  } else if (
-    /\b(analyze|architecture|why|reason|step by step|security audit|evaluate)\b/i.test(
+    );
+  const hasReasoningSignal =
+    /\b(analyze|analyse|architecture|why|reason|step by step|security audit|evaluate|compare|critique)\b/i.test(
       lower
-    )
-  ) {
-    taskCategory = 'reasoning';
+    );
+
+  if (hasVisionSignal && !hasImageGenSignal) {
+    requiredCapabilities.add('vision');
+    detectedCategories.add('vision_multimodal');
+    rationale.push(
+      context?.hasImages
+        ? 'Image attachment present; vision capability required.'
+        : 'Detected visual / multimodal inspection intent.'
+    );
+  }
+  if (hasImageGenSignal) {
+    detectedCategories.add('vision_multimodal');
+    rationale.push('Detected image generation intent.');
+  }
+  if (hasVideoSignal) {
+    requiredCapabilities.add('video_in');
+    detectedCategories.add('vision_multimodal');
+    rationale.push(
+      context?.hasVideo
+        ? 'Video attachment present; video understanding capability required.'
+        : 'Detected video understanding intent.'
+    );
+  }
+  if (hasAudioSignal) {
+    requiredCapabilities.add('audio_in');
+    detectedCategories.add('audio');
+    rationale.push(
+      context?.hasAudio
+        ? 'Audio attachment present; audio input capability required.'
+        : 'Detected audio / speech task intent.'
+    );
+  }
+  if (hasDebugSignal) {
+    requiredCapabilities.add('coding');
+    detectedCategories.add('debugging');
+    rationale.push('Detected debugging / error-analysis intent.');
+  } else if (hasCodingSignal) {
+    requiredCapabilities.add('coding');
+    detectedCategories.add('coding');
+    rationale.push('Detected software engineering / code-generation intent.');
+  }
+  if (hasMathSignal) {
     requiredCapabilities.add('reasoning');
+    detectedCategories.add('mathematics');
+    rationale.push('Detected mathematical / quantitative reasoning intent.');
+  }
+  if (hasResearchSignal) {
+    requiredCapabilities.add('reasoning');
+    detectedCategories.add('research');
+    rationale.push('Detected multi-source research / comparison intent.');
+  }
+  if (hasStructuredSignal) {
+    requiredCapabilities.add('structured_output');
+    detectedCategories.add('structured_output');
+    rationale.push('Detected structured output / schema constraint intent.');
+  }
+  if (hasToolSignal) {
+    requiredCapabilities.add('tools');
+    detectedCategories.add('tool_calling');
+    rationale.push('Detected tool-calling execution intent.');
+  }
+  if (hasPlanningSignal) {
+    requiredCapabilities.add('reasoning');
+    detectedCategories.add('reasoning');
+    rationale.push('Detected planning / task-decomposition intent.');
+  }
+  if (hasCreativeSignal) {
+    detectedCategories.add('creative_writing');
+    rationale.push('Detected creative writing intent.');
+  }
+  if (hasReasoningSignal) {
+    requiredCapabilities.add('reasoning');
+    detectedCategories.add('reasoning');
     rationale.push('Detected multi-step reasoning intent.');
+  }
+  if (clean.length > 6000) {
+    detectedCategories.add('long_context');
+    rationale.push('Prompt length exceeds 6000 chars; favoring long context.');
+  }
+
+  let taskCategory: TaskCategory = 'general_chat';
+  let intent: TaskIntentLabel = 'general_chat';
+
+  if (
+    detectedCategories.size === 0 &&
+    !context?.hasImages &&
+    !context?.hasAudio &&
+    !context?.hasVideo &&
+    SMALL_TALK_RE.test(clean)
+  ) {
+    taskCategory = 'general_chat';
+    intent = 'small_talk';
+    rationale.push('Detected lightweight small talk; keep routing fast.');
+  } else if (
+    detectedCategories.size === 0 &&
+    !context?.hasImages &&
+    !context?.hasAudio &&
+    !context?.hasVideo &&
+    SIMPLE_FACTUAL_RE.test(clean)
+  ) {
+    taskCategory = 'general_chat';
+    intent = 'simple_factual';
+    rationale.push(
+      'Detected simple factual question; avoid heavy supervision.'
+    );
+  } else if (hasImageGenSignal && !context?.hasImages) {
+    taskCategory = 'vision_multimodal';
+    intent = 'image_generation';
+  } else if (hasVisionSignal) {
+    taskCategory = 'vision_multimodal';
+    intent = hasVideoSignal ? 'video' : 'image_analysis';
+  } else if (hasVideoSignal) {
+    taskCategory = 'vision_multimodal';
+    intent = 'video';
+  } else if (hasAudioSignal) {
+    taskCategory = 'audio';
+    intent = 'audio';
+  } else if (hasDebugSignal) {
+    taskCategory = 'debugging';
+    intent = 'debugging';
+  } else if (hasCodingSignal) {
+    taskCategory = 'coding';
+    intent = 'coding';
+  } else if (hasMathSignal) {
+    taskCategory = 'mathematics';
+    intent = 'complex_reasoning';
+  } else if (hasResearchSignal) {
+    taskCategory = 'research';
+    intent = 'research_synthesis';
+  } else if (hasStructuredSignal) {
+    taskCategory = 'structured_output';
+    intent = 'structured_output';
+  } else if (hasToolSignal) {
+    taskCategory = 'tool_calling';
+    intent = 'tool_using';
+  } else if (hasPlanningSignal) {
+    taskCategory = 'reasoning';
+    intent = 'planning';
+  } else if (hasCreativeSignal) {
+    taskCategory = 'creative_writing';
+    intent = 'creative_writing';
+  } else if (hasReasoningSignal) {
+    taskCategory = 'reasoning';
+    intent = 'complex_reasoning';
   } else if (clean.length > 6000) {
     taskCategory = 'long_context';
-    rationale.push('Prompt length exceeds 6000 chars; favoring long context.');
+    intent = 'long_context';
   } else {
     rationale.push('Defaulted to general_chat task profile.');
   }
 
+  const secondaryCategories = [...detectedCategories].filter(
+    c => c !== taskCategory
+  );
+
+  const isMultiCapability = requiredCapabilities.size >= 3;
   const complexity: TaskPlan['complexity'] =
-    clean.length > 2000 ||
-    taskCategory === 'research' ||
-    taskCategory === 'debugging' ||
-    taskCategory === 'reasoning' ||
-    taskCategory === 'mathematics'
-      ? 'complex'
-      : clean.length > 400 ||
-          taskCategory === 'coding' ||
-          taskCategory === 'structured_output'
-        ? 'moderate'
-        : 'simple';
+    intent === 'small_talk' || intent === 'simple_factual'
+      ? 'simple'
+      : clean.length > 2000 ||
+          isMultiCapability ||
+          taskCategory === 'research' ||
+          taskCategory === 'debugging' ||
+          taskCategory === 'reasoning' ||
+          taskCategory === 'mathematics' ||
+          (taskCategory === 'vision_multimodal' && hasCodingSignal)
+        ? 'complex'
+        : clean.length > 400 ||
+            taskCategory === 'coding' ||
+            taskCategory === 'structured_output' ||
+            taskCategory === 'vision_multimodal' ||
+            requiredCapabilities.size > 1
+          ? 'moderate'
+          : 'simple';
+
+  const suggestSupervisor =
+    complexity === 'complex' &&
+    intent !== 'small_talk' &&
+    intent !== 'simple_factual';
 
   const suggestFusion =
     complexity === 'complex' &&
@@ -185,9 +360,12 @@ export function planTask(prompt: string): TaskPlan {
 
   return {
     taskCategory,
+    intent,
+    secondaryCategories,
     requiredCapabilities: [...requiredCapabilities],
     recommendedMode,
     suggestFusion,
+    suggestSupervisor,
     complexity,
     rationale,
     neverOverridesUserChoice: true,
@@ -349,8 +527,8 @@ export class DecisionRoutingService {
     return this.intelligence;
   }
 
-  plan(prompt: string): TaskPlan {
-    return planTask(prompt);
+  plan(prompt: string, context?: TaskPlanContext): TaskPlan {
+    return planTask(prompt, context);
   }
 
   async route(
@@ -448,15 +626,15 @@ export class DecisionRoutingService {
 
     for (const rec of allRecords) {
       const pidLower = rec.providerId.trim().toLowerCase();
-      const providerAllowed = request.includeAllRegisteredProviders
-        ? true
-        : allowedSet
-          ? allowedSet.has(pidLower)
-          : isGatewayRoutingSupported(pidLower);
+      const providerAllowed = allowedSet
+        ? allowedSet.has(pidLower)
+        : request.includeAllRegisteredProviders === false
+          ? isGatewayRoutingSupported(pidLower)
+          : true;
       if (!providerAllowed) {
         excluded.push({
           key: rec.key,
-          reason: `preserve_upstream provider (${rec.providerId}) excluded from automatic gateway pool.`,
+          reason: `Provider (${rec.providerId}) excluded by allowedProviders filter.`,
         });
         continue;
       }

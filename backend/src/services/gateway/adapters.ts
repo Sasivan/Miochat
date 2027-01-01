@@ -58,6 +58,294 @@ import {
 
 const NATIVE_FETCH = globalThis.fetch;
 
+/**
+ * Parse provider-declared capability and limit metadata from heterogeneous
+ * discovery API responses (OpenAI-compatible, OpenRouter, vLLM, LiteLLM,
+ * Gemini listings, and custom endpoints). Never emits "verified" status.
+ */
+export function extractDiscoveredCapabilities(
+  raw: Record<string, unknown>,
+  configFeatures?: ProviderAdapterConfig['declaredFeatures']
+): {
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  capabilities: Partial<
+    Record<
+      import('./contract.js').CapabilityName,
+      import('./contract.js').CapabilityFlag
+    >
+  >;
+} {
+  const capabilities: Partial<
+    Record<
+      import('./contract.js').CapabilityName,
+      import('./contract.js').CapabilityFlag
+    >
+  > = {
+    text: { supported: true, evidence: 'provider_declared' },
+  };
+  if (configFeatures?.streaming !== undefined) {
+    capabilities.streaming = {
+      supported: configFeatures.streaming,
+      evidence: 'provider_declared',
+      notes: 'provider_config',
+    };
+  }
+  if (configFeatures?.vision !== undefined) {
+    capabilities.vision = {
+      supported: configFeatures.vision,
+      evidence: configFeatures.vision ? 'provider_declared' : 'unsupported',
+      notes: 'provider_config',
+    };
+  }
+  if (configFeatures?.tools !== undefined) {
+    capabilities.tools = {
+      supported: configFeatures.tools,
+      evidence: configFeatures.tools ? 'provider_declared' : 'unsupported',
+      notes: 'provider_config',
+    };
+  }
+  if (configFeatures?.structuredOutput !== undefined) {
+    capabilities.structured_output = {
+      supported: configFeatures.structuredOutput,
+      evidence: configFeatures.structuredOutput
+        ? 'provider_declared'
+        : 'unsupported',
+      notes: 'provider_config',
+    };
+  }
+
+  const pickNumber = (...values: unknown[]): number | undefined => {
+    for (const v of values) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v;
+    }
+    return undefined;
+  };
+  const topProvider =
+    raw.top_provider && typeof raw.top_provider === 'object'
+      ? (raw.top_provider as Record<string, unknown>)
+      : undefined;
+  const arch =
+    raw.architecture && typeof raw.architecture === 'object'
+      ? (raw.architecture as Record<string, unknown>)
+      : undefined;
+
+  const contextWindow = pickNumber(
+    raw.context_length,
+    raw.context_window,
+    raw.max_context_length,
+    raw.input_token_limit,
+    raw.inputTokenLimit,
+    topProvider?.context_length
+  );
+  const maxOutputTokens = pickNumber(
+    raw.max_output_tokens,
+    raw.max_completion_tokens,
+    raw.output_token_limit,
+    raw.outputTokenLimit,
+    topProvider?.max_completion_tokens
+  );
+
+  const asLowerStrings = (val: unknown): string[] =>
+    Array.isArray(val)
+      ? val
+          .filter((x): x is string => typeof x === 'string')
+          .map(x => x.trim().toLowerCase())
+      : [];
+
+  const inputModalities = new Set<string>([
+    ...asLowerStrings(raw.input_modalities),
+    ...asLowerStrings(raw.inputModalities),
+    ...asLowerStrings(arch?.input_modalities),
+    ...asLowerStrings(raw.modalities),
+  ]);
+  if (typeof arch?.modality === 'string') {
+    const [inPart] = arch.modality.toLowerCase().split('->');
+    for (const token of inPart.split(/[+,\s/]+/)) {
+      if (token) inputModalities.add(token);
+    }
+  }
+  const outputModalities = new Set<string>([
+    ...asLowerStrings(raw.output_modalities),
+    ...asLowerStrings(raw.outputModalities),
+    ...asLowerStrings(arch?.output_modalities),
+  ]);
+  if (typeof arch?.modality === 'string' && arch.modality.includes('->')) {
+    const outPart = arch.modality.toLowerCase().split('->')[1] ?? '';
+    for (const token of outPart.split(/[+,\s/]+/)) {
+      if (token) outputModalities.add(token);
+    }
+  }
+
+  if (inputModalities.size > 0) {
+    const hasVision =
+      inputModalities.has('image') || inputModalities.has('vision');
+    capabilities.vision = {
+      supported: hasVision,
+      evidence: hasVision ? 'provider_declared' : 'unsupported',
+      notes: 'provider_api_discovery:input_modalities',
+    };
+    if (inputModalities.has('audio')) {
+      capabilities.audio_in = {
+        supported: true,
+        evidence: 'provider_declared',
+        notes: 'provider_api_discovery:input_modalities',
+      };
+    }
+    if (inputModalities.has('video')) {
+      capabilities.video_in = {
+        supported: true,
+        evidence: 'provider_declared',
+        notes: 'provider_api_discovery:input_modalities',
+      };
+    }
+  }
+  if (outputModalities.has('audio') || outputModalities.has('tts')) {
+    capabilities.audio_out = {
+      supported: true,
+      evidence: 'provider_declared',
+      notes: 'provider_api_discovery:output_modalities',
+    };
+  }
+
+  const supportedParams = asLowerStrings(raw.supported_parameters);
+  if (supportedParams.length > 0) {
+    if (
+      supportedParams.includes('reasoning') ||
+      supportedParams.includes('include_reasoning')
+    ) {
+      capabilities.reasoning = {
+        supported: true,
+        evidence: 'provider_declared',
+        notes: 'provider_api_discovery:supported_parameters',
+      };
+    } else if (
+      Array.isArray(raw.supported_parameters) &&
+      raw.supported_parameters.length === 0
+    ) {
+      capabilities.reasoning = {
+        supported: false,
+        evidence: 'unsupported',
+        notes: 'provider_api_discovery:supported_parameters',
+      };
+    }
+    if (
+      supportedParams.includes('tools') ||
+      supportedParams.includes('tool_choice')
+    ) {
+      capabilities.tools = {
+        supported: true,
+        evidence: 'provider_declared',
+        notes: 'provider_api_discovery:supported_parameters',
+      };
+    }
+    if (
+      supportedParams.includes('structured_outputs') ||
+      supportedParams.includes('response_format')
+    ) {
+      capabilities.structured_output = {
+        supported: true,
+        evidence: 'provider_declared',
+        notes: 'provider_api_discovery:supported_parameters',
+      };
+    }
+  } else if (Array.isArray(raw.supported_parameters)) {
+    // Explicit empty array (e.g., Gemini `thinking: false`).
+    capabilities.reasoning = {
+      supported: false,
+      evidence: 'unsupported',
+      notes: 'provider_api_discovery:supported_parameters',
+    };
+  }
+
+  const capsObj =
+    raw.capabilities &&
+    typeof raw.capabilities === 'object' &&
+    !Array.isArray(raw.capabilities)
+      ? (raw.capabilities as Record<string, unknown>)
+      : undefined;
+  if (capsObj) {
+    const applyBool = (
+      cap: import('./contract.js').CapabilityName,
+      ...vals: unknown[]
+    ) => {
+      for (const v of vals) {
+        if (typeof v === 'boolean') {
+          capabilities[cap] = {
+            supported: v,
+            evidence: v ? 'provider_declared' : 'unsupported',
+            notes: 'provider_api_discovery:capabilities',
+          };
+          return;
+        }
+      }
+    };
+    applyBool(
+      'vision',
+      capsObj.vision,
+      capsObj.image_input,
+      capsObj.multimodal
+    );
+    applyBool(
+      'tools',
+      capsObj.tools,
+      capsObj.tool_calling,
+      capsObj.function_calling
+    );
+    applyBool(
+      'structured_output',
+      capsObj.structured_output,
+      capsObj.structured_outputs,
+      capsObj.json_mode
+    );
+    applyBool('reasoning', capsObj.reasoning, capsObj.thinking);
+    applyBool('coding', capsObj.coding, capsObj.code);
+    applyBool('streaming', capsObj.streaming, capsObj.stream);
+    applyBool('audio_in', capsObj.audio_in, capsObj.audio);
+    applyBool('audio_out', capsObj.audio_out, capsObj.tts);
+    applyBool('video_in', capsObj.video_in, capsObj.video);
+  } else if (Array.isArray(raw.capabilities)) {
+    const capList = asLowerStrings(raw.capabilities);
+    if (capList.includes('vision')) {
+      capabilities.vision = {
+        supported: true,
+        evidence: 'provider_declared',
+        notes: 'provider_api_discovery:capabilities',
+      };
+    }
+    if (capList.includes('tools')) {
+      capabilities.tools = {
+        supported: true,
+        evidence: 'provider_declared',
+        notes: 'provider_api_discovery:capabilities',
+      };
+    }
+    if (capList.includes('thinking') || capList.includes('reasoning')) {
+      capabilities.reasoning = {
+        supported: true,
+        evidence: 'provider_declared',
+        notes: 'provider_api_discovery:capabilities',
+      };
+    }
+    if (capList.includes('audio')) {
+      capabilities.audio_in = {
+        supported: true,
+        evidence: 'provider_declared',
+        notes: 'provider_api_discovery:capabilities',
+      };
+    }
+    if (capList.includes('video')) {
+      capabilities.video_in = {
+        supported: true,
+        evidence: 'provider_declared',
+        notes: 'provider_api_discovery:capabilities',
+      };
+    }
+  }
+
+  return { contextWindow, maxOutputTokens, capabilities };
+}
+
 async function ensureSafeProviderUrl(
   rawUrl: string,
   options: SsrfGuardOptions
@@ -308,28 +596,18 @@ export class GeminiNativeAdapter implements ProviderAdapter {
       return entries.map(entry => {
         const rec = entry as unknown as Record<string, unknown>;
         const id = String(entry.id);
-        const contextWindow =
-          typeof entry.context_length === 'number'
-            ? entry.context_length
-            : undefined;
-        const supportedParams = Array.isArray(entry.supported_parameters)
-          ? entry.supported_parameters
-          : undefined;
+        const extracted = extractDiscoveredCapabilities(
+          rec,
+          this.config.declaredFeatures
+        );
         return {
           id,
-          displayName: id,
-          contextWindow,
+          displayName: typeof rec.name === 'string' && rec.name ? rec.name : id,
+          contextWindow: extracted.contextWindow,
+          maxOutputTokens: extracted.maxOutputTokens,
           capabilities: {
-            text: { supported: true, evidence: 'provider_declared' },
+            ...extracted.capabilities,
             streaming: { supported: true, evidence: 'provider_declared' },
-            ...(supportedParams
-              ? {
-                  reasoning: {
-                    supported: supportedParams.includes('reasoning'),
-                    evidence: 'provider_declared',
-                  },
-                }
-              : {}),
           },
           raw: rec,
         };
@@ -605,36 +883,59 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
         dispatcher: createSsrfSafeDispatcher(ssrfOptions),
       });
       const dataObj = response.data as
-        { data?: unknown[] } | unknown[] | undefined;
+        | { data?: unknown[]; models?: unknown[]; result?: unknown[] }
+        | unknown[]
+        | undefined;
       const rawList = Array.isArray((dataObj as { data?: unknown[] })?.data)
         ? ((dataObj as { data: unknown[] }).data ?? [])
-        : Array.isArray(dataObj)
-          ? dataObj
-          : [];
+        : Array.isArray((dataObj as { models?: unknown[] })?.models)
+          ? ((dataObj as { models: unknown[] }).models ?? [])
+          : Array.isArray((dataObj as { result?: unknown[] })?.result)
+            ? ((dataObj as { result: unknown[] }).result ?? [])
+            : Array.isArray(dataObj)
+              ? dataObj
+              : [];
       const models: DiscoveredModel[] = [];
+      const seen = new Set<string>();
       for (const item of rawList) {
+        if (typeof item === 'string' && item.trim()) {
+          const id = item.trim();
+          if (seen.has(id)) continue;
+          seen.add(id);
+          models.push({
+            id,
+            displayName: id,
+            capabilities: {
+              text: { supported: true, evidence: 'provider_declared' },
+            },
+          });
+          continue;
+        }
         if (!item || typeof item !== 'object') continue;
         const rec = item as Record<string, unknown>;
-        if (typeof rec.id !== 'string' || !rec.id) continue;
+        const rawId =
+          typeof rec.id === 'string' && rec.id.trim()
+            ? rec.id.trim()
+            : typeof rec.name === 'string' && rec.name.trim()
+              ? rec.name.trim().replace(/^models\//, '')
+              : '';
+        if (!rawId || seen.has(rawId)) continue;
+        seen.add(rawId);
+        const extracted = extractDiscoveredCapabilities(
+          rec,
+          this.config.declaredFeatures
+        );
         models.push({
-          id: rec.id,
+          id: rawId,
           displayName:
-            typeof rec.name === 'string' && rec.name ? rec.name : rec.id,
-          contextWindow:
-            typeof rec.context_length === 'number'
-              ? rec.context_length
-              : undefined,
-          capabilities: {
-            text: { supported: true, evidence: 'provider_declared' },
-            ...(this.config.declaredFeatures?.streaming !== undefined
-              ? {
-                  streaming: {
-                    supported: this.config.declaredFeatures.streaming,
-                    evidence: 'provider_declared',
-                  },
-                }
-              : {}),
-          },
+            typeof rec.displayName === 'string' && rec.displayName
+              ? rec.displayName
+              : typeof rec.name === 'string' && rec.name
+                ? rec.name
+                : rawId,
+          contextWindow: extracted.contextWindow,
+          maxOutputTokens: extracted.maxOutputTokens,
+          capabilities: extracted.capabilities,
           raw: rec,
         });
       }

@@ -100,7 +100,7 @@ export interface DurablePayloadIntegrityLimits {
   maxPlaintextBytes?: number;
 }
 
-export type WorkRuntimeBackend = 'docker' | 'kubernetes';
+export type WorkRuntimeBackend = 'docker' | 'kubernetes' | 'local';
 
 export interface WorkResourceInspection {
   available: boolean;
@@ -1834,10 +1834,14 @@ export class RecoveryInventoryService {
     const configuredRuntimeBackend =
       env.WORK_RUNTIME_BACKEND?.trim() || 'docker';
     const runtimeBackend: WorkRuntimeBackend =
-      configuredRuntimeBackend === 'kubernetes' ? 'kubernetes' : 'docker';
-    if (!['docker', 'kubernetes'].includes(configuredRuntimeBackend)) {
+      configuredRuntimeBackend === 'kubernetes'
+        ? 'kubernetes'
+        : configuredRuntimeBackend === 'local'
+          ? 'local'
+          : 'docker';
+    if (!['docker', 'kubernetes', 'local'].includes(configuredRuntimeBackend)) {
       blockers.push(
-        `WORK_RUNTIME_BACKEND is invalid; expected docker or kubernetes.`
+        `WORK_RUNTIME_BACKEND is invalid; expected docker, kubernetes, or local.`
       );
     }
     const externalWorkTasks = workTasks.filter(task => !task.host_path);

@@ -25,6 +25,7 @@ import {
   SessionFolder,
 } from '../types/index.js';
 import storageService from '../storage.js';
+import { validateImageAttachments } from './gateway/uploadGuard.js';
 import preferencesService from './preferencesService.js';
 import { personaService } from './personaService.js';
 import { memoryService } from './memoryService.js';
@@ -775,12 +776,28 @@ class ChatService {
       providerId?: string | null;
     };
     compare?: boolean;
+    executionMode?: 'direct' | 'auto';
+    allowExternalMedia?: boolean;
+    workspaceEnabled?: boolean;
   }): Promise<{ userMessage: ChatMessage; jobId: string } | undefined> {
+    const validatedImages =
+      input.images && input.images.length > 0
+        ? validateImageAttachments(input.images)
+        : undefined;
+    const normalizedInput = {
+      ...input,
+      ...(validatedImages && validatedImages.length > 0
+        ? { images: validatedImages }
+        : { images: undefined }),
+    };
     return this.withSessionWriteLease(
-      input.sessionId,
-      input.userId,
+      normalizedInput.sessionId,
+      normalizedInput.userId,
       async assertHeld => {
-        const session = await this.getSession(input.sessionId, input.userId);
+        const session = await this.getSession(
+          normalizedInput.sessionId,
+          normalizedInput.userId
+        );
         if (!session) return undefined;
         const existingJob =
           await getDurableJobRuntime().service.getByIdempotency(
@@ -859,26 +876,39 @@ class ChatService {
           });
         }
         const enqueueInput = {
-          sessionId: input.sessionId,
-          actorUserId: input.userId,
-          userMessageId: input.userMessageId,
-          assistantMessageId: input.assistantMessageId,
-          message: input.message,
-          hasImages: (input.images?.length ?? 0) > 0,
-          options: input.options ?? {},
-          webSearch: input.webSearch === true,
-          tools: input.tools === true,
-          ...(input.toolSelection
-            ? { toolSelection: input.toolSelection }
+          sessionId: normalizedInput.sessionId,
+          actorUserId: normalizedInput.userId,
+          userMessageId: normalizedInput.userMessageId,
+          assistantMessageId: normalizedInput.assistantMessageId,
+          message: normalizedInput.message,
+          hasImages: (normalizedInput.images?.length ?? 0) > 0,
+          options: normalizedInput.options ?? {},
+          webSearch: normalizedInput.webSearch === true,
+          tools: normalizedInput.tools === true,
+          ...(normalizedInput.toolSelection
+            ? { toolSelection: normalizedInput.toolSelection }
             : {}),
-          regenerate: input.regenerate === true,
-          ...(input.regenerate && input.originalMessageId
-            ? { originalMessageId: input.originalMessageId }
+          regenerate: normalizedInput.regenerate === true,
+          ...(normalizedInput.regenerate && normalizedInput.originalMessageId
+            ? { originalMessageId: normalizedInput.originalMessageId }
             : {}),
-          ...(input.modelOverride
-            ? { modelOverride: input.modelOverride }
+          ...(normalizedInput.modelOverride
+            ? { modelOverride: normalizedInput.modelOverride }
             : {}),
-          ...(input.compare ? { compare: true } : {}),
+          ...(normalizedInput.compare ? { compare: true } : {}),
+          ...(normalizedInput.executionMode
+            ? { executionMode: normalizedInput.executionMode }
+            : {}),
+          ...(normalizedInput.allowExternalMedia !== undefined
+            ? {
+                allowExternalMedia: normalizedInput.allowExternalMedia === true,
+              }
+            : {}),
+          ...(normalizedInput.workspaceEnabled !== undefined
+            ? {
+                workspaceEnabled: normalizedInput.workspaceEnabled === true,
+              }
+            : {}),
         };
         const persistAndEnqueue = (): Promise<void> =>
           storageService.saveSessionAndEnqueueGeneration(

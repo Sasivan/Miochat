@@ -1045,6 +1045,29 @@ export class ModelCapabilityIntelligenceService {
     return this.records.get(key) ?? null;
   }
 
+  removeModel(providerId: string, modelId: string): boolean {
+    return this.records.delete(makeModelKey(providerId, modelId));
+  }
+
+  /**
+   * Prune stale model records for a provider whose IDs are no longer present in
+   * the active inventory. Returns removed keys without affecting other providers.
+   */
+  pruneProviderModels(
+    providerId: string,
+    activeModelIds: ReadonlySet<string>
+  ): string[] {
+    const pid = providerId.trim();
+    const removed: string[] = [];
+    for (const [key, rec] of this.records.entries()) {
+      if (rec.providerId === pid && !activeModelIds.has(rec.modelId)) {
+        this.records.delete(key);
+        removed.push(key);
+      }
+    }
+    return removed;
+  }
+
   listRecords(filter?: {
     providerId?: string;
     taskCategory?: TaskCategory;

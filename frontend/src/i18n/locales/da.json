@@ -372,7 +372,9 @@
       "toolsOff": "Lad modellen kalde værktøjer i denne besked",
       "thinkingOn": "Tænkning slået til ({{level}})",
       "thinkingOff": "Tænk før svaret",
-      "thinkingUpdateFailed": "Tænkeindstillingen kunne ikke opdateres"
+      "thinkingUpdateFailed": "Tænkeindstillingen kunne ikke opdateres",
+      "externalMediaConsent": "Send attached image(s) to {{target}}. Checked consent is required for external providers.",
+      "externalMediaConsentRequired": "Confirm external media consent before sending images to an external provider."
     },
     "session": {
       "new": "Ny chat",
@@ -501,7 +503,9 @@
     },
     "message": {
       "sources": "Kilder",
-      "copyFailed": "Kunne ikke kopiere til udklipsholderen"
+      "copyFailed": "Kunne ikke kopiere til udklipsholderen",
+      "fallbackUsed": "Backup used",
+      "partialResult": "Partial result"
     },
     "toasts": {
       "chatCreated": "Ny chat oprettet",
@@ -641,6 +645,17 @@
         "via": "{{model}} via {{provider}}",
         "inputTokens": "{{tokens}} input-tokens"
       }
+    },
+    "modes": {
+      "label": "Execution mode",
+      "direct": "Direct",
+      "auto": "Auto",
+      "decision": "Decision",
+      "fusion": "Fusion"
+    },
+    "progress": {
+      "submittingDecision": "Submitting task to Decision Supervisor...",
+      "submittingFusion": "Submitting task to Fusion parallel workers..."
     }
   },
   "sidebar": {
@@ -3566,6 +3581,10 @@
     "providerStatus": "Providers & Models",
     "configure": "Configure",
     "availableModels": "Available models",
+    "eligibleChatModels": "Eligible chat models",
+    "registeredDeployments": "Registered deployments",
+    "deploymentBreakdown": "{{available}} available · {{unavailable}} unavailable",
+    "localDeployments": "Local deployments",
     "localModels": "Local models",
     "activeProviders": "Active providers",
     "openModelCatalog": "Open Model Catalog",

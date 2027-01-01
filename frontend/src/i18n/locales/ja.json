@@ -372,7 +372,9 @@
       "toolsOff": "このメッセージでモデルにツールを呼び出させる",
       "thinkingOn": "思考オン ({{level}})",
       "thinkingOff": "回答前に考える",
-      "thinkingUpdateFailed": "思考の設定を更新できませんでした"
+      "thinkingUpdateFailed": "思考の設定を更新できませんでした",
+      "externalMediaConsent": "添付画像を {{target}} に送信します。外部プロバイダーへの送信には同意が必要です。",
+      "externalMediaConsentRequired": "外部プロバイダーに画像を送信する前に、外部メディア送信への同意を確認してください。"
     },
     "session": {
       "new": "新しいチャット",
@@ -501,7 +503,9 @@
     },
     "message": {
       "sources": "出典",
-      "copyFailed": "クリップボードにコピーできませんでした"
+      "copyFailed": "クリップボードにコピーできませんでした",
+      "fallbackUsed": "バックアップ使用",
+      "partialResult": "部分的な結果"
     },
     "toasts": {
       "chatCreated": "新しいチャットが作成されました",
@@ -641,6 +645,17 @@
         "via": "{{model}}（{{provider}} 経由）",
         "inputTokens": "入力トークン {{tokens}}"
       }
+    },
+    "modes": {
+      "label": "実行モード",
+      "direct": "ダイレクト",
+      "auto": "自動",
+      "decision": "ディシジョン",
+      "fusion": "フュージョン"
+    },
+    "progress": {
+      "submittingDecision": "Decision Supervisor にタスクを送信しています...",
+      "submittingFusion": "Fusion 並列ワーカーにタスクを送信しています..."
     }
   },
   "sidebar": {
@@ -3566,6 +3581,10 @@
     "providerStatus": "Providers & Models",
     "configure": "Configure",
     "availableModels": "Available models",
+    "eligibleChatModels": "Eligible chat models",
+    "registeredDeployments": "Registered deployments",
+    "deploymentBreakdown": "{{available}} available · {{unavailable}} unavailable",
+    "localDeployments": "Local deployments",
     "localModels": "Local models",
     "activeProviders": "Active providers",
     "openModelCatalog": "Open Model Catalog",

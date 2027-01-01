@@ -372,7 +372,9 @@
       "toolsOff": "ให้โมเดลเรียกใช้เครื่องมือในข้อความนี้",
       "thinkingOn": "เปิดการคิด ({{level}})",
       "thinkingOff": "คิดก่อนตอบ",
-      "thinkingUpdateFailed": "อัปเดตการตั้งค่าการคิดไม่ได้"
+      "thinkingUpdateFailed": "อัปเดตการตั้งค่าการคิดไม่ได้",
+      "externalMediaConsent": "Send attached image(s) to {{target}}. Checked consent is required for external providers.",
+      "externalMediaConsentRequired": "Confirm external media consent before sending images to an external provider."
     },
     "session": {
       "new": "แชทใหม่",
@@ -501,7 +503,9 @@
     },
     "message": {
       "sources": "แหล่งที่มา",
-      "copyFailed": "คัดลอกไปยังคลิปบอร์ดไม่ได้"
+      "copyFailed": "คัดลอกไปยังคลิปบอร์ดไม่ได้",
+      "fallbackUsed": "Backup used",
+      "partialResult": "Partial result"
     },
     "toasts": {
       "chatCreated": "สร้างแชทใหม่แล้ว",
@@ -641,6 +645,17 @@
         "via": "{{model}} ผ่าน {{provider}}",
         "inputTokens": "โทเค็นอินพุต {{tokens}}"
       }
+    },
+    "modes": {
+      "label": "Execution mode",
+      "direct": "Direct",
+      "auto": "Auto",
+      "decision": "Decision",
+      "fusion": "Fusion"
+    },
+    "progress": {
+      "submittingDecision": "Submitting task to Decision Supervisor...",
+      "submittingFusion": "Submitting task to Fusion parallel workers..."
     }
   },
   "sidebar": {
@@ -3566,6 +3581,10 @@
     "providerStatus": "Providers & Models",
     "configure": "Configure",
     "availableModels": "Available models",
+    "eligibleChatModels": "Eligible chat models",
+    "registeredDeployments": "Registered deployments",
+    "deploymentBreakdown": "{{available}} available · {{unavailable}} unavailable",
+    "localDeployments": "Local deployments",
     "localModels": "Local models",
     "activeProviders": "Active providers",
     "openModelCatalog": "Open Model Catalog",

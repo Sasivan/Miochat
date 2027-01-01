@@ -372,7 +372,9 @@
       "toolsOff": "Consenti al modello di chiamare strumenti per questo messaggio",
       "thinkingOn": "Ragionamento attivo ({{level}})",
       "thinkingOff": "Ragiona prima di rispondere",
-      "thinkingUpdateFailed": "Impossibile aggiornare l'impostazione del ragionamento"
+      "thinkingUpdateFailed": "Impossibile aggiornare l'impostazione del ragionamento",
+      "externalMediaConsent": "Invia le immagini allegate a {{target}}. Il consenso esplicito è richiesto per i provider esterni.",
+      "externalMediaConsentRequired": "Conferma il consenso per i media esterni prima di inviare immagini a un provider esterno."
     },
     "session": {
       "new": "Nuova chat",
@@ -501,7 +503,9 @@
     },
     "message": {
       "sources": "Fonti",
-      "copyFailed": "Impossibile copiare negli appunti"
+      "copyFailed": "Impossibile copiare negli appunti",
+      "fallbackUsed": "Backup usato",
+      "partialResult": "Risultato parziale"
     },
     "toasts": {
       "chatCreated": "Nuova chat creata",
@@ -641,6 +645,17 @@
         "via": "{{model}} tramite {{provider}}",
         "inputTokens": "{{tokens}} token di input"
       }
+    },
+    "modes": {
+      "label": "Modalità di esecuzione",
+      "direct": "Diretta",
+      "auto": "Auto",
+      "decision": "Decisione",
+      "fusion": "Fusione"
+    },
+    "progress": {
+      "submittingDecision": "Invio dell'attività al Decision Supervisor...",
+      "submittingFusion": "Invio dell'attività ai worker paralleli Fusion..."
     }
   },
   "sidebar": {
@@ -3566,6 +3581,10 @@
     "providerStatus": "Providers & Models",
     "configure": "Configure",
     "availableModels": "Available models",
+    "eligibleChatModels": "Eligible chat models",
+    "registeredDeployments": "Registered deployments",
+    "deploymentBreakdown": "{{available}} available · {{unavailable}} unavailable",
+    "localDeployments": "Local deployments",
     "localModels": "Local models",
     "activeProviders": "Active providers",
     "openModelCatalog": "Open Model Catalog",

@@ -124,7 +124,11 @@ export interface WorkTerminalTransport {
  */
 export interface WorkRuntimeDriver {
   /** Stable identity reported through the Work capability contract. */
-  readonly kind: 'docker' | 'kubernetes';
+  readonly kind: 'docker' | 'kubernetes' | 'local';
+  /** Return the concrete root path inside the runtime (defaults to /workspace for containers). */
+  getWorkspaceRoot?(task: WorkTaskRecord): string;
+  /** Return the loopback/container preview port assigned to this task. */
+  getPreviewPort?(task: WorkTaskRecord): number;
   /** Reject with an operator-actionable reason when the backend is down. */
   probe(): Promise<void>;
   /** Kill in-flight backend processes during shutdown. */

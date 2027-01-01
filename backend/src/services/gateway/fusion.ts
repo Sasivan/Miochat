@@ -895,8 +895,11 @@ export class FusionOrchestrationService {
     return this.intelligence.listRecords(filter);
   }
 
-  planPrompt(prompt: string): TaskPlan {
-    return planTask(prompt);
+  planPrompt(
+    prompt: string,
+    context?: import('./decisionRouting.js').TaskPlanContext
+  ): TaskPlan {
+    return planTask(prompt, context);
   }
 
   async routeDecision(

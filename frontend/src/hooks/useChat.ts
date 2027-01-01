@@ -839,7 +839,9 @@ export const useChat = (sessionId: string) => {
         providerType?: string | null;
         providerId?: string | null;
       }>,
-      allowExternalMedia?: boolean
+      allowExternalMedia?: boolean,
+      executionMode?: 'direct' | 'auto',
+      workspaceEnabled?: boolean
     ) => {
       // Allow sending if there's content OR if there are images
       if (!sessionId || (!content.trim() && (!images || images.length === 0)))
@@ -850,7 +852,12 @@ export const useChat = (sessionId: string) => {
         const chatState = useChatStore.getState();
         const session = chatState.currentSession;
         const selection = chatModelSelectionFromSession(session);
-        if (!isChatModelSelectionAvailable(chatState.models, selection)) {
+        const isAutoMode = executionMode === 'auto';
+        if (
+          isAutoMode
+            ? chatState.models.length === 0
+            : !isChatModelSelectionAvailable(chatState.models, selection)
+        ) {
           toast.error(t('chat.model.selectBeforeSending'));
           return;
         }
@@ -951,8 +958,12 @@ export const useChat = (sessionId: string) => {
             webSearch: webSearch === true,
             tools: tools === true,
             ...(tools === true && toolSelection ? { toolSelection } : {}),
+            ...(executionMode ? { executionMode } : {}),
             ...(allowExternalMedia === true
               ? { allowExternalMedia: true }
+              : {}),
+            ...(typeof workspaceEnabled === 'boolean'
+              ? { workspaceEnabled }
               : {}),
             signal: abort.signal,
           });
@@ -999,6 +1010,9 @@ export const useChat = (sessionId: string) => {
                   webSearch: false,
                   compare: true,
                   modelOverride: target,
+                  ...(allowExternalMedia === true
+                    ? { allowExternalMedia: true }
+                    : {}),
                   signal: compareAbort.signal,
                 });
                 await streamDurableChatGeneration({
@@ -1111,8 +1125,12 @@ export const useChat = (sessionId: string) => {
             assistantMessageId, // Send the message ID to backend
             isPrivate: isPrivateSession, // Private sessions don't persist to DB
             ...(webSearch === true ? { webSearch: true } : {}),
+            ...(executionMode ? { executionMode } : {}),
             ...(allowExternalMedia === true
               ? { allowExternalMedia: true }
+              : {}),
+            ...(typeof workspaceEnabled === 'boolean'
+              ? { workspaceEnabled }
               : {}),
             ...(isPrivateSession
               ? {
@@ -1159,19 +1177,27 @@ export const useChat = (sessionId: string) => {
           return;
         }
         logger.error('Failed to send message:', error);
+        if (durableAssistantMessageId) {
+          removeMessage(sessionId, durableAssistantMessageId);
+        }
         setIsStreaming(false);
         resetVisibleStreamingMessage();
         setStreamingMessageId(null);
         setIsGenerating(false);
         streamingMessageIdRef.current = null;
         streamingThinkingRef.current = '';
-        toast.error(t('chat.toasts.sendFailed'));
+        const detail =
+          error instanceof Error && error.message.trim()
+            ? error.message
+            : t('chat.toasts.sendFailed');
+        toast.error(detail);
       }
     },
     [
       sessionId,
       addMessage,
       updateMessage,
+      removeMessage,
       setIsGenerating,
       resetVisibleStreamingMessage,
       maybeGenerateTitle,

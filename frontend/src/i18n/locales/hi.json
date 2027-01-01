@@ -372,7 +372,9 @@
       "toolsOff": "इस संदेश के लिए मॉडल को टूल चलाने दें",
       "thinkingOn": "सोच चालू ({{level}})",
       "thinkingOff": "उत्तर से पहले सोचें",
-      "thinkingUpdateFailed": "सोच की सेटिंग अपडेट नहीं हो सकी"
+      "thinkingUpdateFailed": "सोच की सेटिंग अपडेट नहीं हो सकी",
+      "externalMediaConsent": "संलग्न छवियाँ {{target}} को भेजें। बाहरी प्रदाताओं के लिए सहमति आवश्यक है।",
+      "externalMediaConsentRequired": "बाहरी प्रदाता को छवियाँ भेजने से पहले बाहरी मीडिया सहमति की पुष्टि करें।"
     },
     "session": {
       "new": "नई चैट",
@@ -501,7 +503,9 @@
     },
     "message": {
       "sources": "स्रोत",
-      "copyFailed": "क्लिपबोर्ड पर कॉपी नहीं हो सका"
+      "copyFailed": "क्लिपबोर्ड पर कॉपी नहीं हो सका",
+      "fallbackUsed": "बैकअप उपयोग हुआ",
+      "partialResult": "आंशिक परिणाम"
     },
     "toasts": {
       "chatCreated": "नई चैट बनाई गई",
@@ -641,6 +645,17 @@
         "via": "{{provider}} के माध्यम से {{model}}",
         "inputTokens": "{{tokens}} इनपुट टोकन"
       }
+    },
+    "modes": {
+      "label": "निष्पादन मोड",
+      "direct": "डायरेक्ट",
+      "auto": "ऑटो",
+      "decision": "निर्णय",
+      "fusion": "फ़्यूज़न"
+    },
+    "progress": {
+      "submittingDecision": "निर्णय पर्यवेक्षक को कार्य भेजा जा रहा है...",
+      "submittingFusion": "फ़्यूज़न समानांतर वर्कर्स को कार्य भेजा जा रहा है..."
     }
   },
   "sidebar": {
@@ -3566,6 +3581,10 @@
     "providerStatus": "Providers & Models",
     "configure": "Configure",
     "availableModels": "Available models",
+    "eligibleChatModels": "Eligible chat models",
+    "registeredDeployments": "Registered deployments",
+    "deploymentBreakdown": "{{available}} available · {{unavailable}} unavailable",
+    "localDeployments": "Local deployments",
     "localModels": "Local models",
     "activeProviders": "Active providers",
     "openModelCatalog": "Open Model Catalog",

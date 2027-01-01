@@ -241,6 +241,30 @@ export class PostgresWorkPersistence implements WorkPersistenceRepository {
     }
   }
 
+  async createIdleTask(
+    task: WorkTaskRow,
+    limits: WorkAdmissionLimits
+  ): Promise<void> {
+    await this.database.transaction(
+      async client => {
+        await this.lockAdmission(client);
+        await this.assertUserCanUseWork(client, task.user_id);
+        await this.assertTaskAdmission(client, task.user_id, limits);
+        await client.query(
+          `INSERT INTO work_tasks (
+             id, user_id, title, model, provider_type, provider_id, status,
+             network_enabled, volume_name, container_name, host_path, policy_id,
+             preview_url, preview_status, preview_upstream_host,
+             preview_upstream_port, persona_id, status_blurb, is_agent,
+             last_seen_at, approvals_enabled, created_at, updated_at
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
+          this.taskValues(task)
+        );
+      },
+      { isolationLevel: 'serializable' }
+    );
+  }
+
   async createTaskWithRun(
     input: CreateWorkTaskBundle,
     enqueuer: TransactionalWorkExecutionEnqueuer,

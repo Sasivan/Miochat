@@ -186,28 +186,39 @@ export const HomePage: React.FC = () => {
     [plugins, statusByPluginId]
   );
 
-  const localModelsCount = useMemo(() => {
+  const eligibleChatModelsCount = useMemo(
+    () =>
+      chatModels.filter(m => !m.isPersona && !m.isUnavailable && !m.isDecision)
+        .length,
+    [chatModels]
+  );
+
+  const localDeploymentCounts = useMemo(() => {
     if (unifiedCatalog) {
-      return unifiedCatalog.deployments.filter(
+      const localDeployments = unifiedCatalog.deployments.filter(
         d => d.capabilities.pricing.tier === 'local'
-      ).length;
+      );
+      return {
+        available: localDeployments.filter(d => d.availability === 'available')
+          .length,
+        total: localDeployments.length,
+        fromRegistry: true,
+      };
     }
-    return chatModels.filter(
+    const localChatModels = chatModels.filter(
       m =>
         !m.isPersona &&
+        !m.isDecision &&
         !m.isPlugin &&
         !m.isAgent &&
         !/(^|[-:])cloud$/i.test(m.name)
-    ).length;
+    );
+    return {
+      available: localChatModels.filter(m => !m.isUnavailable).length,
+      total: localChatModels.length,
+      fromRegistry: false,
+    };
   }, [chatModels, unifiedCatalog]);
-
-  const totalChatModels = useMemo(
-    () =>
-      unifiedCatalog
-        ? unifiedCatalog.totalDeployments
-        : chatModels.filter(m => !m.isPersona).length,
-    [chatModels, unifiedCatalog]
-  );
 
   const activeRuntimes = capabilities?.activeRuntimes?.user ?? 0;
   const hasContinue = recentSessions.length > 0 || recentWork.length > 0;
@@ -434,18 +445,59 @@ export const HomePage: React.FC = () => {
                 <dl className='space-y-2 text-sm'>
                   <div className='flex items-baseline justify-between gap-2'>
                     <dt className='text-ink-muted'>
-                      {t('home.availableModels', 'Available models')}
+                      {t('home.eligibleChatModels', 'Eligible chat models')}
                     </dt>
-                    <dd className='font-mono font-medium tabular-nums text-ink'>
-                      {totalChatModels}
+                    <dd
+                      data-testid='home-eligible-chat-models'
+                      className='font-mono font-medium tabular-nums text-ink'
+                    >
+                      {eligibleChatModelsCount}
                     </dd>
                   </div>
+                  {unifiedCatalog && (
+                    <div className='space-y-0.5'>
+                      <div className='flex items-baseline justify-between gap-2'>
+                        <dt className='text-ink-muted'>
+                          {t(
+                            'home.registeredDeployments',
+                            'Registered deployments'
+                          )}
+                        </dt>
+                        <dd
+                          data-testid='home-registered-deployments'
+                          className='font-mono font-medium tabular-nums text-ink'
+                        >
+                          {unifiedCatalog.totalDeployments}
+                        </dd>
+                      </div>
+                      <p
+                        data-testid='home-deployment-breakdown'
+                        className='text-end text-[11px] tabular-nums text-ink-subtle'
+                      >
+                        {t('home.deploymentBreakdown', {
+                          available: unifiedCatalog.availableDeployments,
+                          unavailable: unifiedCatalog.unavailableDeployments,
+                          defaultValue:
+                            '{{available}} available · {{unavailable}} unavailable',
+                        })}
+                      </p>
+                    </div>
+                  )}
                   <div className='flex items-baseline justify-between gap-2'>
                     <dt className='text-ink-muted'>
-                      {t('home.localModels', 'Local models')}
+                      {localDeploymentCounts.fromRegistry
+                        ? t('home.localDeployments', 'Local deployments')
+                        : t('home.localModels', 'Local models')}
                     </dt>
                     <dd className='font-mono font-medium tabular-nums text-ink'>
-                      {localModelsCount}
+                      {localDeploymentCounts.available}
+                      {localDeploymentCounts.total !==
+                        localDeploymentCounts.available && (
+                        <span className='text-ink-subtle'>
+                          {' / '}
+                          {localDeploymentCounts.total}
+                        </span>
+                      )}
                     </dd>
                   </div>
                   <div className='flex items-baseline justify-between gap-2'>

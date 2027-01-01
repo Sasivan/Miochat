@@ -73,6 +73,8 @@ export interface DraftSessionSettings {
   generationOptions?: Partial<GenerationOptions>;
   /** Questions for a decision model, carried onto the chat it starts. */
   decisionQuestions?: DecisionQuestions;
+  /** Whether a newly created session enables its persistent Project Workspace. */
+  workEnabled?: boolean;
 }
 
 interface ChatState {

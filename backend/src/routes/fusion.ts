@@ -16,6 +16,7 @@
  */
 
 import express from 'express';
+import { randomUUID } from 'node:crypto';
 import rateLimit from '../middleware/sharedRateLimit.js';
 import { authenticate, type AuthenticatedRequest } from '../middleware/auth.js';
 import {
@@ -25,18 +26,39 @@ import {
   defaultFusionService,
   defaultSupervisorService,
   FusionError,
+  GatewayProviderError,
+  sanitizeErrorMessage,
   type CapabilityName,
   type DecisionRoutingMode,
   type DeploymentAvailabilityStatus,
   type ModelRoleId,
+  type OrchestrationHistoryMessage,
   type PricingTierClassification,
+  type SupervisorExecutionRecord,
   type TaskCategory,
 } from '../services/gateway/index.js';
 import {
   attachDefaultFusionBridge,
   createAuthorizedSupervisorInvoker,
+  refreshModelCatalogForUser,
   syncUnifiedCatalogForUser,
 } from '../services/gateway/fusionBridge.js';
+import {
+  UploadValidationError,
+  validateImageAttachments,
+} from '../services/gateway/uploadGuard.js';
+import chatService from '../services/chatService.js';
+import { personaService } from '../services/personaService.js';
+import { buildChatDocumentContext } from '../utils/chatDocumentContext.js';
+import {
+  buildWorkspaceSystemPrompt,
+  getSessionWorkspaceSnapshot,
+  resolveOrCreateWorkspaceForSession,
+  setWorkspaceEnabledForSession,
+} from '../services/chatWorkIntegrationService.js';
+import { probeWorkRuntimeToolchains } from '../services/workRuntimeCheck.js';
+import workRuntimeService from '../services/workRuntimeService.js';
+import workTaskService from '../services/workTaskService.js';
 import { getErrorMessage } from '../types/index.js';
 import { createLogger } from '../utils/logger.js';
 
@@ -97,6 +119,27 @@ const parseExecutePayload = (req: AuthenticatedRequest) => {
   };
 };
 
+const mapGatewayStatus = (err: GatewayProviderError): number => {
+  switch (err.details.category) {
+    case 'auth':
+      return err.details.status ?? 401;
+    case 'rate_limit':
+    case 'quota':
+      return 429;
+    case 'timeout':
+      return 408;
+    case 'unsupported_modality':
+    case 'unsupported_feature':
+    case 'unsupported_tool':
+      return 422;
+    case 'invalid_request':
+    case 'safety_blocked':
+      return 400;
+    default:
+      return 502;
+  }
+};
+
 const handleFusionError = (
   res: express.Response,
   error: unknown,
@@ -110,12 +153,318 @@ const handleFusionError = (
     });
     return;
   }
+  if (error instanceof UploadValidationError) {
+    res.status(error.httpStatus).json({
+      success: false,
+      code: error.code,
+      error: error.message,
+    });
+    return;
+  }
+  if (error instanceof GatewayProviderError) {
+    res.status(mapGatewayStatus(error)).json({
+      success: false,
+      code: error.details.category,
+      error: sanitizeErrorMessage(error.message),
+    });
+    return;
+  }
   logger.error(fallback, error);
   res.status(500).json({
     success: false,
-    error: getErrorMessage(error, fallback),
+    error: sanitizeErrorMessage(getErrorMessage(error, fallback)),
   });
 };
+
+async function prepareSessionOrchestrationContext(input: {
+  userId: string;
+  prompt: string;
+  validatedImages: string[];
+  body: Record<string, unknown>;
+}) {
+  const sessionId =
+    typeof input.body.sessionId === 'string' && input.body.sessionId.trim()
+      ? input.body.sessionId.trim()
+      : undefined;
+  const userMessageId =
+    typeof input.body.userMessageId === 'string' &&
+    input.body.userMessageId.trim()
+      ? input.body.userMessageId.trim()
+      : undefined;
+  const assistantMessageId =
+    typeof input.body.assistantMessageId === 'string' &&
+    input.body.assistantMessageId.trim()
+      ? input.body.assistantMessageId.trim()
+      : undefined;
+  const executionId =
+    typeof input.body.executionId === 'string' && input.body.executionId.trim()
+      ? input.body.executionId.trim()
+      : undefined;
+
+  const workspaceEnabled =
+    typeof input.body.workspaceEnabled === 'boolean'
+      ? input.body.workspaceEnabled
+      : undefined;
+  const rawWorkTaskId =
+    typeof input.body.workTaskId === 'string' && input.body.workTaskId.trim()
+      ? input.body.workTaskId.trim()
+      : undefined;
+
+  if (!sessionId) {
+    let standaloneWorkspace:
+      { workTaskId: string; userId: string; systemSummary: string } | undefined;
+    if (workspaceEnabled !== false && rawWorkTaskId) {
+      const task = await workTaskService.requireMutableTaskRecord(
+        rawWorkTaskId,
+        input.userId
+      );
+      const detail = await workTaskService.requireTaskDetail(
+        rawWorkTaskId,
+        input.userId
+      );
+      const [runtimeAvailable, toolchains, listing] = await Promise.all([
+        workRuntimeService.isRuntimeAvailable(),
+        probeWorkRuntimeToolchains().catch(() => undefined),
+        workRuntimeService
+          .listFiles(task, '.')
+          .catch(() => ({ entries: [] as Array<never> })),
+      ]);
+      standaloneWorkspace = {
+        workTaskId: detail.id,
+        userId: input.userId,
+        systemSummary: buildWorkspaceSystemPrompt({
+          enabled: true,
+          workTaskId: detail.id,
+          task: detail,
+          taskRecord: task,
+          path: '.',
+          files: listing.entries,
+          runtimeAvailable,
+          runtimeKind: workRuntimeService.runtimeKind,
+          ...(toolchains ? { toolchains } : {}),
+        }),
+      };
+    }
+    return {
+      sessionId: undefined,
+      historyMessages: undefined,
+      documentContextText: undefined,
+      ragSources: [] as Array<{ id: string; filename: string }>,
+      userMessage: undefined,
+      assistantMessageId,
+      sessionModel: undefined as string | undefined,
+      workspaceContext: standaloneWorkspace,
+      earlyRecord: undefined as Record<string, unknown> | undefined,
+    };
+  }
+
+  const session = await chatService.getSession(sessionId, input.userId);
+  if (!session) {
+    throw new FusionError('SESSION_NOT_FOUND', 404, 'Session not found');
+  }
+
+  const existingAssistant = assistantMessageId
+    ? session.messages.find(m => m.id === assistantMessageId)
+    : undefined;
+  const existingUserById = userMessageId
+    ? session.messages.find(m => m.id === userMessageId)
+    : undefined;
+  if (existingAssistant) {
+    const existingExec = executionId
+      ? defaultSupervisorService.getExecution(input.userId, executionId)
+      : undefined;
+    return {
+      sessionId,
+      historyMessages: undefined,
+      documentContextText: undefined,
+      ragSources: [],
+      userMessage: existingUserById,
+      assistantMessageId,
+      sessionModel: session.model,
+      workspaceContext: undefined,
+      earlyRecord: {
+        ...(existingExec ?? {}),
+        executionId:
+          existingExec?.executionId ?? executionId ?? assistantMessageId,
+        sessionMessage: existingAssistant,
+        ...(existingUserById ? { userMessage: existingUserById } : {}),
+      } as Record<string, unknown>,
+    };
+  }
+
+  if (existingUserById) {
+    if (
+      existingUserById.role !== 'user' ||
+      existingUserById.content !== input.prompt
+    ) {
+      throw new FusionError(
+        'IDEMPOTENCY_CONFLICT',
+        409,
+        'User message identifier is already in use with different content.'
+      );
+    }
+  }
+
+  const rawContextMsgs = await chatService.getMessagesForContext(
+    sessionId,
+    input.userId
+  );
+  const persona = session.personaId
+    ? await personaService.getPersonaById(session.personaId, input.userId)
+    : null;
+  const personaPrompt = persona?.parameters?.system_prompt?.trim();
+
+  const historyMessages: OrchestrationHistoryMessage[] = [];
+  if (personaPrompt) {
+    historyMessages.push({ role: 'system', content: personaPrompt });
+  }
+  for (const m of rawContextMsgs) {
+    if (m.id === userMessageId || m.id === assistantMessageId) continue;
+    const role: OrchestrationHistoryMessage['role'] =
+      m.role === 'tool' ? 'assistant' : m.role;
+    historyMessages.push({
+      role,
+      content: m.content,
+      ...(m.images && m.images.length > 0 ? { images: m.images } : {}),
+    });
+  }
+
+  const resolvedUserMessageId = userMessageId ?? randomUUID();
+  const userMessage =
+    existingUserById ??
+    (await chatService.addMessage(
+      sessionId,
+      {
+        id: resolvedUserMessageId,
+        role: 'user',
+        content: input.prompt,
+        ...(input.validatedImages.length > 0
+          ? { images: input.validatedImages }
+          : {}),
+      },
+      input.userId
+    ));
+
+  const wantsWorkspace =
+    workspaceEnabled === true ||
+    (workspaceEnabled !== false && session.settings?.workEnabled === true);
+  let workspaceContext:
+    { workTaskId: string; userId: string; systemSummary: string } | undefined;
+  if (workspaceEnabled === false) {
+    await setWorkspaceEnabledForSession(input.userId, sessionId, false);
+  } else if (wantsWorkspace) {
+    await resolveOrCreateWorkspaceForSession(input.userId, sessionId, {
+      enableWorkspace: workspaceEnabled,
+    });
+    const snap = await getSessionWorkspaceSnapshot(input.userId, sessionId);
+    if (snap.workTaskId) {
+      workspaceContext = {
+        workTaskId: snap.workTaskId,
+        userId: input.userId,
+        systemSummary: buildWorkspaceSystemPrompt(snap),
+      };
+    }
+  }
+
+  const docCtx = await buildChatDocumentContext(
+    input.prompt,
+    sessionId,
+    input.userId
+  );
+
+  return {
+    sessionId,
+    historyMessages,
+    documentContextText: docCtx.documentContext || undefined,
+    ragSources: docCtx.sources,
+    userMessage,
+    assistantMessageId,
+    sessionModel: session.model,
+    workspaceContext,
+    earlyRecord: undefined,
+  };
+}
+
+async function finalizeSessionOrchestrationMessage(input: {
+  sessionId?: string;
+  sessionModel?: string;
+  assistantMessageId?: string;
+  userId: string;
+  modeLabel: 'decision' | 'fusion';
+  record: SupervisorExecutionRecord;
+  ragSources: Array<{ id: string; filename: string }>;
+}) {
+  if (!input.sessionId) return undefined;
+  const { record } = input;
+  const partialDrafts =
+    record.status === 'cancelled'
+      ? record.workers
+          .filter(w => w.status === 'completed' && w.output)
+          .map(w => `### ${w.title}\n${w.output ?? ''}`)
+          .join('\n\n')
+      : '';
+  const content = (record.finalOutput?.trim() || partialDrafts.trim()) ?? '';
+  if (!content || record.status === 'failed') {
+    return undefined;
+  }
+
+  const effectiveDeploymentKey =
+    record.supervisorActualKey ?? record.supervisorPrimaryKey ?? '';
+  const providerId = effectiveDeploymentKey.includes(':')
+    ? effectiveDeploymentKey.split(':')[0]
+    : undefined;
+
+  const providerMetadata: Record<string, unknown> = {
+    executionMode: input.modeLabel,
+    executionId: record.executionId,
+    status: record.status,
+    ...(providerId ? { providerId } : {}),
+    supervisorPrimaryKey: record.supervisorPrimaryKey,
+    supervisorActualKey: record.supervisorActualKey,
+    supervisorBackupActivated: record.supervisorBackupActivated,
+    ...(record.supervisorBackupStatus
+      ? { supervisorBackupStatus: record.supervisorBackupStatus }
+      : {}),
+    stoppingReason: record.stoppingReason,
+    partialOutput: record.status !== 'completed',
+    ...(record.integration?.verificationOutcome
+      ? { verificationOutcome: record.integration.verificationOutcome }
+      : {}),
+    ...(record.usage ? { usage: record.usage } : {}),
+    ...(input.ragSources.length > 0 ? { ragSources: input.ragSources } : {}),
+    ...(record.workspace?.workTaskId
+      ? {
+          workTaskId: record.workspace.workTaskId,
+          ...(record.workspace.previewUrl
+            ? { previewUrl: record.workspace.previewUrl }
+            : {}),
+          ...(record.workspace.previewStatus
+            ? { previewStatus: record.workspace.previewStatus }
+            : {}),
+        }
+      : {}),
+    workers: record.workers.map(w => ({
+      taskId: w.taskId,
+      title: w.title,
+      status: w.status,
+      selectedDeploymentKey: w.selectedDeploymentKey,
+      actualDeploymentKey: w.actualDeploymentKey,
+      backupActivated: w.backupActivated,
+    })),
+  };
+
+  return chatService.addMessage(
+    input.sessionId,
+    {
+      id: input.assistantMessageId ?? `assist-${record.executionId}`,
+      role: 'assistant',
+      content,
+      model: effectiveDeploymentKey || input.sessionModel || input.modeLabel,
+      providerMetadata,
+    },
+    input.userId
+  );
+}
 
 router.get('/availability', async (req: AuthenticatedRequest, res) => {
   try {
@@ -181,7 +530,16 @@ router.post('/plan', (req: AuthenticatedRequest, res) => {
       });
       return;
     }
-    const plan = defaultFusionService.planPrompt(prompt);
+    const plan = defaultFusionService.planPrompt(prompt, {
+      hasImages: body.hasImages === true,
+      hasAudio: body.hasAudio === true,
+      hasVideo: body.hasVideo === true,
+      attachmentCount:
+        typeof body.attachmentCount === 'number' &&
+        Number.isFinite(body.attachmentCount)
+          ? Math.max(0, Math.floor(body.attachmentCount))
+          : undefined,
+    });
     res.json({ success: true, data: plan });
   } catch (error) {
     handleFusionError(res, error, 'Failed to plan task routing');
@@ -435,6 +793,35 @@ router.get('/catalog', async (req: AuthenticatedRequest, res) => {
   }
 });
 
+router.post('/catalog/refresh', async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = actorId(req);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const summary = await refreshModelCatalogForUser(
+      userId,
+      defaultSupervisorService,
+      { forceRefresh: body.forceRefresh !== false }
+    );
+    const snapshot = defaultSupervisorService.deploymentRegistry.queryCatalog(
+      defaultSupervisorService.intelligence,
+      { includeUnavailable: true }
+    );
+    res.json({
+      success: true,
+      data: {
+        summary,
+        snapshot,
+      },
+    });
+  } catch (error) {
+    handleFusionError(
+      res,
+      error,
+      'Failed to refresh unified deployment catalog'
+    );
+  }
+});
+
 router.get('/roles', async (req: AuthenticatedRequest, res) => {
   try {
     const userId = actorId(req);
@@ -559,14 +946,29 @@ router.post('/decision/execute', async (req: AuthenticatedRequest, res) => {
     await syncUnifiedCatalogForUser(userId, defaultSupervisorService);
     const body = (req.body ?? {}) as Record<string, unknown>;
     const prompt = typeof body.prompt === 'string' ? body.prompt : '';
-    if (!prompt.trim()) {
+    const validatedImages = validateImageAttachments(body.images);
+    if (!prompt.trim() && validatedImages.length === 0) {
       res.status(400).json({ success: false, error: 'prompt is required' });
       return;
     }
+    const effectivePrompt =
+      prompt.trim() || 'Analyze the attached image(s) in detail.';
+
+    const sessionCtx = await prepareSessionOrchestrationContext({
+      userId,
+      prompt: effectivePrompt,
+      validatedImages,
+      body,
+    });
+    if (sessionCtx.earlyRecord) {
+      res.status(200).json({ success: true, data: sessionCtx.earlyRecord });
+      return;
+    }
+
     const record = await defaultSupervisorService.executeDecisionSupervisor(
       userId,
       {
-        prompt,
+        prompt: effectivePrompt,
         requiredCapabilities: Array.isArray(body.requiredCapabilities)
           ? body.requiredCapabilities.filter(
               (c): c is CapabilityName => typeof c === 'string'
@@ -612,16 +1014,58 @@ router.post('/decision/execute', async (req: AuthenticatedRequest, res) => {
             : undefined,
         executionId:
           typeof body.executionId === 'string' ? body.executionId : undefined,
-        images: Array.isArray(body.images)
-          ? body.images.filter((img): img is string => typeof img === 'string')
-          : undefined,
+        ...(validatedImages.length > 0 ? { images: validatedImages } : {}),
         allowExternalMedia: body.allowExternalMedia === true,
+        ...(sessionCtx.historyMessages
+          ? { historyMessages: sessionCtx.historyMessages }
+          : {}),
+        ...(sessionCtx.documentContextText
+          ? { documentContextText: sessionCtx.documentContextText }
+          : {}),
+        ...(sessionCtx.workspaceContext
+          ? { workspaceContext: sessionCtx.workspaceContext }
+          : {}),
       },
       body.mockExecution === true
         ? undefined
         : { invoker: createAuthorizedSupervisorInvoker(userId) }
     );
-    res.status(201).json({ success: true, data: record });
+
+    if (record.workspace?.workTaskId) {
+      const freshTask = await workTaskService
+        .getTaskDetail(record.workspace.workTaskId, userId)
+        .catch(() => null);
+      if (freshTask) {
+        record.workspace = {
+          workTaskId: freshTask.id,
+          ...(freshTask.previewUrl ? { previewUrl: freshTask.previewUrl } : {}),
+          ...(freshTask.previewStatus
+            ? { previewStatus: freshTask.previewStatus }
+            : {}),
+        };
+      }
+    }
+
+    const sessionMessage = await finalizeSessionOrchestrationMessage({
+      sessionId: sessionCtx.sessionId,
+      sessionModel: sessionCtx.sessionModel,
+      assistantMessageId: sessionCtx.assistantMessageId,
+      userId,
+      modeLabel: 'decision',
+      record,
+      ragSources: sessionCtx.ragSources,
+    });
+
+    res.status(201).json({
+      success: true,
+      data: {
+        ...record,
+        ...(sessionMessage ? { sessionMessage } : {}),
+        ...(sessionCtx.userMessage
+          ? { userMessage: sessionCtx.userMessage }
+          : {}),
+      },
+    });
   } catch (error) {
     handleFusionError(res, error, 'Failed to execute Decision Supervisor');
   }
@@ -681,14 +1125,29 @@ router.post('/supervisor/execute', async (req: AuthenticatedRequest, res) => {
     await syncUnifiedCatalogForUser(userId, defaultSupervisorService);
     const body = (req.body ?? {}) as Record<string, unknown>;
     const prompt = typeof body.prompt === 'string' ? body.prompt : '';
-    if (!prompt.trim()) {
+    const validatedImages = validateImageAttachments(body.images);
+    if (!prompt.trim() && validatedImages.length === 0) {
       res.status(400).json({ success: false, error: 'prompt is required' });
       return;
     }
+    const effectivePrompt =
+      prompt.trim() || 'Analyze the attached image(s) in detail.';
+
+    const sessionCtx = await prepareSessionOrchestrationContext({
+      userId,
+      prompt: effectivePrompt,
+      validatedImages,
+      body,
+    });
+    if (sessionCtx.earlyRecord) {
+      res.status(200).json({ success: true, data: sessionCtx.earlyRecord });
+      return;
+    }
+
     const record = await defaultSupervisorService.executeFusionOrchestration(
       userId,
       {
-        prompt,
+        prompt: effectivePrompt,
         requiredCapabilities: Array.isArray(body.requiredCapabilities)
           ? body.requiredCapabilities.filter(
               (c): c is CapabilityName => typeof c === 'string'
@@ -733,16 +1192,58 @@ router.post('/supervisor/execute', async (req: AuthenticatedRequest, res) => {
         includeSynthesis: body.includeSynthesis !== false,
         executionId:
           typeof body.executionId === 'string' ? body.executionId : undefined,
-        images: Array.isArray(body.images)
-          ? body.images.filter((img): img is string => typeof img === 'string')
-          : undefined,
+        ...(validatedImages.length > 0 ? { images: validatedImages } : {}),
         allowExternalMedia: body.allowExternalMedia === true,
+        ...(sessionCtx.historyMessages
+          ? { historyMessages: sessionCtx.historyMessages }
+          : {}),
+        ...(sessionCtx.documentContextText
+          ? { documentContextText: sessionCtx.documentContextText }
+          : {}),
+        ...(sessionCtx.workspaceContext
+          ? { workspaceContext: sessionCtx.workspaceContext }
+          : {}),
       },
       body.mockExecution === true
         ? undefined
         : { invoker: createAuthorizedSupervisorInvoker(userId) }
     );
-    res.status(201).json({ success: true, data: record });
+
+    if (record.workspace?.workTaskId) {
+      const freshTask = await workTaskService
+        .getTaskDetail(record.workspace.workTaskId, userId)
+        .catch(() => null);
+      if (freshTask) {
+        record.workspace = {
+          workTaskId: freshTask.id,
+          ...(freshTask.previewUrl ? { previewUrl: freshTask.previewUrl } : {}),
+          ...(freshTask.previewStatus
+            ? { previewStatus: freshTask.previewStatus }
+            : {}),
+        };
+      }
+    }
+
+    const sessionMessage = await finalizeSessionOrchestrationMessage({
+      sessionId: sessionCtx.sessionId,
+      sessionModel: sessionCtx.sessionModel,
+      assistantMessageId: sessionCtx.assistantMessageId,
+      userId,
+      modeLabel: 'fusion',
+      record,
+      ragSources: sessionCtx.ragSources,
+    });
+
+    res.status(201).json({
+      success: true,
+      data: {
+        ...record,
+        ...(sessionMessage ? { sessionMessage } : {}),
+        ...(sessionCtx.userMessage
+          ? { userMessage: sessionCtx.userMessage }
+          : {}),
+      },
+    });
   } catch (error) {
     handleFusionError(res, error, 'Failed to execute Fusion orchestration');
   }

@@ -63,6 +63,7 @@ import workPolicyService, {
   type WorkPolicyRecord,
 } from '../services/workPolicyService.js';
 import workRuntimeService from '../services/workRuntimeService.js';
+import { probeWorkRuntimeToolchains } from '../services/workRuntimeCheck.js';
 import workApprovalService from '../services/workApprovalService.js';
 import { WorkRuntimeError } from '../services/workRuntimeShared.js';
 import workScreenControlService, {
@@ -319,15 +320,21 @@ router.get(
     res: Response<ApiResponse<WorkCapabilities>>
   ): Promise<void> => {
     const userId = requireUserId(req);
-    const [runtimeAvailable, providers, strandsEnabled, agentsUnavailable] =
-      await Promise.all([
-        workRuntimeService.isRuntimeAvailable(),
-        workModelProviderService.availability(userId),
-        userHasStrandsAccess({ id: userId, role: req.user?.role }),
-        workAgentUnavailableReason(userId).catch(
-          () => 'Agent CLIs in Work are unavailable.'
-        ),
-      ]);
+    const [
+      runtimeAvailable,
+      providers,
+      strandsEnabled,
+      agentsUnavailable,
+      toolchains,
+    ] = await Promise.all([
+      workRuntimeService.isRuntimeAvailable(),
+      workModelProviderService.availability(userId),
+      userHasStrandsAccess({ id: userId, role: req.user?.role }),
+      workAgentUnavailableReason(userId).catch(
+        () => 'Agent CLIs in Work are unavailable.'
+      ),
+      probeWorkRuntimeToolchains().catch(() => undefined),
+    ]);
     const providerAvailable =
       providers.ollamaAvailable ||
       providers.pluginAvailable ||
@@ -386,6 +393,7 @@ router.get(
             ? workHostWorkspaceService.listRoots()
             : [],
       },
+      ...(toolchains ? { toolchains } : {}),
     });
   }
 );
@@ -1439,6 +1447,85 @@ router.put(
           content,
           expectedUpdatedAt
         )
+      );
+    } catch (error) {
+      sendError(res, error);
+    }
+  }
+);
+
+router.delete(
+  '/tasks/:id/file',
+  async (
+    req: AuthenticatedRequest,
+    res: Response<ApiResponse>
+  ): Promise<void> => {
+    try {
+      const task = await workTaskService.requireMutableTaskRecord(
+        readTaskId(req),
+        requireUserId(req)
+      );
+      const requestedPath =
+        typeof req.query.path === 'string' && req.query.path
+          ? req.query.path
+          : typeof req.body?.path === 'string'
+            ? req.body.path
+            : '';
+      const recursive =
+        req.query.recursive === 'true' || req.body?.recursive === true;
+      sendSuccess(
+        res,
+        await workRuntimeService.deletePath(task, requestedPath, recursive)
+      );
+    } catch (error) {
+      sendError(res, error);
+    }
+  }
+);
+
+router.post(
+  '/tasks/:id/file/move',
+  async (
+    req: AuthenticatedRequest,
+    res: Response<ApiResponse>
+  ): Promise<void> => {
+    try {
+      const task = await workTaskService.requireMutableTaskRecord(
+        readTaskId(req),
+        requireUserId(req)
+      );
+      const fromPath = requireBodyString(req.body?.from, 'from', 1024);
+      const toPath = requireBodyString(req.body?.to, 'to', 1024);
+      sendSuccess(
+        res,
+        await workRuntimeService.movePath(task, fromPath, toPath)
+      );
+    } catch (error) {
+      sendError(res, error);
+    }
+  }
+);
+
+router.post(
+  '/tasks/:id/command',
+  async (
+    req: AuthenticatedRequest,
+    res: Response<ApiResponse>
+  ): Promise<void> => {
+    try {
+      const task = await workTaskService.requireMutableTaskRecord(
+        readTaskId(req),
+        requireUserId(req)
+      );
+      const command = requireBodyString(req.body?.command, 'command', 20_000);
+      const timeoutMs =
+        typeof req.body?.timeoutMs === 'number' &&
+        Number.isFinite(req.body.timeoutMs)
+          ? req.body.timeoutMs
+          : undefined;
+      sendSuccess(
+        res,
+        await workRuntimeService.runCommand(task, command, timeoutMs)
       );
     } catch (error) {
       sendError(res, error);

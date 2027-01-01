@@ -372,7 +372,9 @@
       "toolsOff": "اسمح للنموذج باستدعاء الأدوات في هذه الرسالة",
       "thinkingOn": "التفكير مفعّل ({{level}})",
       "thinkingOff": "فكّر قبل الإجابة",
-      "thinkingUpdateFailed": "تعذّر تحديث إعداد التفكير"
+      "thinkingUpdateFailed": "تعذّر تحديث إعداد التفكير",
+      "externalMediaConsent": "إرسال الصور المرفقة إلى {{target}}. الموافقة المحددة مطلوبة للمزودين الخارجيين.",
+      "externalMediaConsentRequired": "يرجى تأكيد الموافقة على الوسائط الخارجية قبل إرسال الصور إلى مزود خارجي."
     },
     "session": {
       "new": "محادثة جديدة",
@@ -501,7 +503,9 @@
     },
     "message": {
       "sources": "المصادر",
-      "copyFailed": "تعذّر النسخ إلى الحافظة"
+      "copyFailed": "تعذّر النسخ إلى الحافظة",
+      "fallbackUsed": "تم استخدام النسخة الاحتياطية",
+      "partialResult": "نتيجة جزئية"
     },
     "toasts": {
       "chatCreated": "تم إنشاء محادثة جديدة",
@@ -641,6 +645,17 @@
         "via": "{{model}} عبر {{provider}}",
         "inputTokens": "رموز الإدخال: {{tokens}}"
       }
+    },
+    "modes": {
+      "label": "وضع التنفيذ",
+      "direct": "مباشر",
+      "auto": "تلقائي",
+      "decision": "قرار",
+      "fusion": "دمج"
+    },
+    "progress": {
+      "submittingDecision": "جارٍ إرسال المهمة إلى مشرف القرار...",
+      "submittingFusion": "جارٍ إرسال المهمة إلى عمال الدمج المتوازيين..."
     }
   },
   "sidebar": {
@@ -3566,6 +3581,10 @@
     "providerStatus": "Providers & Models",
     "configure": "Configure",
     "availableModels": "Available models",
+    "eligibleChatModels": "Eligible chat models",
+    "registeredDeployments": "Registered deployments",
+    "deploymentBreakdown": "{{available}} available · {{unavailable}} unavailable",
+    "localDeployments": "Local deployments",
     "localModels": "Local models",
     "activeProviders": "Active providers",
     "openModelCatalog": "Open Model Catalog",

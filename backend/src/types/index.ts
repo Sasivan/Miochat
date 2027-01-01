@@ -357,6 +357,10 @@ export interface ChatSessionSettings {
    * state and each later line is a yes/no question about it.
    */
   decisionQuestions?: Record<string, unknown>;
+  /** Persistent Work project workspace task bound to this chat session. */
+  workTaskId?: string;
+  /** Whether workspace execution/tools are active for this chat session. */
+  workEnabled?: boolean;
 }
 
 export interface GenerationOptions {

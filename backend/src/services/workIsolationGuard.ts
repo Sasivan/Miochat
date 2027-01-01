@@ -22,7 +22,12 @@ import {
 import { WorkRuntimeError } from './workRuntimeShared.js';
 
 export type WorkIsolationMode =
-  'disabled' | 'socket-proxy' | 'rootless-docker' | 'gvisor' | 'microvm-kata';
+  | 'disabled'
+  | 'socket-proxy'
+  | 'rootless-docker'
+  | 'gvisor'
+  | 'microvm-kata'
+  | 'local-workspace';
 
 export interface WorkIsolationPolicyResult {
   allowed: boolean;
@@ -39,6 +44,7 @@ const VALID_ACTIVE_MODES = new Set<string>([
   'rootless-docker',
   'gvisor',
   'microvm-kata',
+  'local-workspace',
 ]);
 
 function isWildcardBindHost(hostname: string): boolean {
@@ -68,7 +74,7 @@ export function evaluateWorkIsolationPolicy(
       mode: 'disabled',
       code: 'WORK_ISOLATION_MODE_INVALID',
       reason:
-        'WORK_ISOLATION_MODE must be explicitly set to socket-proxy, rootless-docker, gvisor, or microvm-kata when WORK_EXECUTION_ENABLED=true.',
+        'WORK_ISOLATION_MODE must be explicitly set to socket-proxy, rootless-docker, gvisor, microvm-kata, or local-workspace when WORK_EXECUTION_ENABLED=true.',
       vmEquivalent: false,
       sharedHostKernel: true,
     };
@@ -166,6 +172,29 @@ export function evaluateWorkIsolationPolicy(
       sharedHostKernel: true,
       warning:
         'docker-socket-proxy reduces the Docker Engine API surface only and does NOT provide VM-equivalent isolation from a shared Docker host kernel.',
+    };
+  }
+
+  if (mode === 'local-workspace') {
+    const selectedBackend = (env.WORK_RUNTIME_BACKEND ?? '').trim();
+    if (selectedBackend !== 'local') {
+      return {
+        allowed: false,
+        mode,
+        code: 'WORK_ISOLATION_MODE_INVALID',
+        reason:
+          'local-workspace isolation mode requires WORK_RUNTIME_BACKEND=local.',
+        vmEquivalent: false,
+        sharedHostKernel: true,
+      };
+    }
+    return {
+      allowed: true,
+      mode,
+      vmEquivalent: false,
+      sharedHostKernel: true,
+      warning:
+        'local-workspace confines execution to per-task directories on the host kernel without container or VM isolation.',
     };
   }
 

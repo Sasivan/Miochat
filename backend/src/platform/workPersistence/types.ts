@@ -221,6 +221,7 @@ export class WorkPersistenceError extends Error {
 }
 
 export interface WorkPersistenceRepository {
+  createIdleTask(task: WorkTaskRow, limits: WorkAdmissionLimits): Promise<void>;
   createTaskWithRun(
     input: CreateWorkTaskBundle,
     enqueuer: TransactionalWorkExecutionEnqueuer,

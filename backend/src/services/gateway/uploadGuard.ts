@@ -384,3 +384,112 @@ export function getSafePreviewHeaders(input: {
 
   return headers;
 }
+
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/gif',
+  'image/webp',
+]);
+
+export const MAX_CHAT_IMAGE_COUNT = 10;
+
+export function validateImageAttachments(
+  raw: unknown,
+  options?: { maxCount?: number; maxBytesPerImage?: number }
+): string[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    throw new UploadValidationError(
+      'INVALID_ATTACHMENTS',
+      400,
+      'Image attachments must be an array.'
+    );
+  }
+  const maxCount = options?.maxCount ?? MAX_CHAT_IMAGE_COUNT;
+  const maxBytes = options?.maxBytesPerImage ?? DEFAULT_UPLOAD_MAX_BYTES;
+  if (raw.length > maxCount) {
+    throw new UploadValidationError(
+      'TOO_MANY_ATTACHMENTS',
+      400,
+      `At most ${maxCount} image attachment(s) are allowed per turn.`
+    );
+  }
+
+  const sanitized: string[] = [];
+  for (let idx = 0; idx < raw.length; idx++) {
+    const entry = raw[idx];
+    if (typeof entry !== 'string' || !entry.trim()) {
+      throw new UploadValidationError(
+        'INVALID_ATTACHMENT_PAYLOAD',
+        400,
+        `Image attachment #${idx + 1} is empty or malformed.`
+      );
+    }
+    const trimmed = entry.trim();
+    if (Buffer.byteLength(trimmed, 'utf8') > Math.ceil(maxBytes * 1.4)) {
+      throw new UploadValidationError(
+        'ATTACHMENT_TOO_LARGE',
+        413,
+        `Image attachment #${idx + 1} exceeds the ${Math.round(maxBytes / (1024 * 1024))}MB limit.`
+      );
+    }
+
+    let base64Body = trimmed;
+    if (trimmed.startsWith('data:')) {
+      const match =
+        /^data:([^;,]+)(?:;charset=[^;,]+)?;base64,([A-Za-z0-9+/=\r\n]+)$/i.exec(
+          trimmed
+        );
+      if (!match) {
+        throw new UploadValidationError(
+          'INVALID_ATTACHMENT_DATA_URL',
+          400,
+          `Image attachment #${idx + 1} must be a valid base64 image data URL.`
+        );
+      }
+      const mime = match[1].toLowerCase().trim();
+      if (!ALLOWED_IMAGE_MIME_TYPES.has(mime)) {
+        throw new UploadValidationError(
+          'UNSUPPORTED_IMAGE_TYPE',
+          415,
+          `Unsupported image MIME type "${mime}". Allowed: PNG, JPEG, GIF, WebP.`
+        );
+      }
+      base64Body = match[2];
+    } else if (!/^[A-Za-z0-9+/=\r\n]+$/.test(trimmed)) {
+      throw new UploadValidationError(
+        'INVALID_ATTACHMENT_BASE64',
+        400,
+        `Image attachment #${idx + 1} contains invalid base64 data.`
+      );
+    }
+
+    const compactBase64 = base64Body.replace(/[\r\n]/g, '');
+    const decoded = Buffer.from(compactBase64, 'base64');
+    if (decoded.length === 0) {
+      throw new UploadValidationError(
+        'EMPTY_ATTACHMENT',
+        400,
+        `Image attachment #${idx + 1} decoded to an empty payload.`
+      );
+    }
+    if (decoded.length > maxBytes) {
+      throw new UploadValidationError(
+        'ATTACHMENT_TOO_LARGE',
+        413,
+        `Image attachment #${idx + 1} exceeds the ${Math.round(maxBytes / (1024 * 1024))}MB decoded size limit.`
+      );
+    }
+    if (isExecutableMagicBytes(decoded) || looksLikeSvgPayload(decoded)) {
+      throw new UploadValidationError(
+        'UNSUPPORTED_IMAGE_TYPE',
+        415,
+        `Image attachment #${idx + 1} contains disallowed executable or active SVG content.`
+      );
+    }
+    sanitized.push(trimmed);
+  }
+  return sanitized;
+}

@@ -372,7 +372,9 @@
       "toolsOff": "Leyfa líkaninu að kalla á tól fyrir þessi skilaboð",
       "thinkingOn": "Hugsun virk ({{level}})",
       "thinkingOff": "Hugsa fyrir svarið",
-      "thinkingUpdateFailed": "Ekki tókst að uppfæra hugsunarstillinguna"
+      "thinkingUpdateFailed": "Ekki tókst að uppfæra hugsunarstillinguna",
+      "externalMediaConsent": "Send attached image(s) to {{target}}. Checked consent is required for external providers.",
+      "externalMediaConsentRequired": "Confirm external media consent before sending images to an external provider."
     },
     "session": {
       "new": "Nýtt spjall",
@@ -501,7 +503,9 @@
     },
     "message": {
       "sources": "Heimildir",
-      "copyFailed": "Ekki tókst að afrita á klippispjaldið"
+      "copyFailed": "Ekki tókst að afrita á klippispjaldið",
+      "fallbackUsed": "Backup used",
+      "partialResult": "Partial result"
     },
     "toasts": {
       "chatCreated": "Nýtt spjall búið til",
@@ -641,6 +645,17 @@
         "via": "{{model}} í gegnum {{provider}}",
         "inputTokens": "{{tokens}} inntakstákn"
       }
+    },
+    "modes": {
+      "label": "Execution mode",
+      "direct": "Direct",
+      "auto": "Auto",
+      "decision": "Decision",
+      "fusion": "Fusion"
+    },
+    "progress": {
+      "submittingDecision": "Submitting task to Decision Supervisor...",
+      "submittingFusion": "Submitting task to Fusion parallel workers..."
     }
   },
   "sidebar": {
@@ -3566,6 +3581,10 @@
     "providerStatus": "Providers & Models",
     "configure": "Configure",
     "availableModels": "Available models",
+    "eligibleChatModels": "Eligible chat models",
+    "registeredDeployments": "Registered deployments",
+    "deploymentBreakdown": "{{available}} available · {{unavailable}} unavailable",
+    "localDeployments": "Local deployments",
     "localModels": "Local models",
     "activeProviders": "Active providers",
     "openModelCatalog": "Open Model Catalog",

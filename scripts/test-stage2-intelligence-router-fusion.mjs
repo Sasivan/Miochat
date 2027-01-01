@@ -20,7 +20,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import express from 'express';
 
 const testEnvDir = await fs.mkdtemp(
@@ -75,6 +75,20 @@ const fusionRouter = (await import('../backend/dist/routes/fusion.js')).default;
 function createTempDir() {
   return fs.mkdtemp(path.join(os.tmpdir(), 'libre-stage2-test-'));
 }
+
+let testEnvCleaned = false;
+async function cleanupTestEnv() {
+  if (testEnvCleaned) return;
+  testEnvCleaned = true;
+  await coordination.closeCoordinator();
+  await platformStorage.closePlatformStorageRuntime();
+  await persistence.closePersistence();
+  await fs.rm(testEnvDir, { recursive: true, force: true });
+}
+
+after(async () => {
+  await cleanupTestEnv();
+});
 
 test('Model Intelligence separates 5 evidence planes, pricing tiers, and missing measurements', () => {
   const intel = new ModelCapabilityIntelligenceService();
@@ -350,41 +364,64 @@ test('Parallel Fusion executes cross-provider drafts concurrently, runs separate
       async *streamChat() {},
     });
 
+    const waitWithAbort = (delayMs, signal) =>
+      new Promise(resolve => {
+        if (delayMs <= 0 || signal?.aborted) {
+          resolve();
+          return;
+        }
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, delayMs);
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+
     const adapterA = createMockAdapter('prov-a', async req => {
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
-      await new Promise(resolve => setTimeout(resolve, slowDelayMs));
-      inFlight -= 1;
-      if (req.signal?.aborted) throw new Error('aborted');
-      return {
-        id: 'a-1',
-        providerId: 'prov-a',
-        model: req.model,
-        content:
-          'We should recommend SQLite for local-first single-node deployments.',
-        finishReason: 'stop',
-        latencyMs: 42,
-        usage: { promptTokens: 20, completionTokens: 15, totalTokens: 35 },
-      };
+      try {
+        await waitWithAbort(slowDelayMs, req.signal);
+        if (req.signal?.aborted) throw new Error('aborted');
+        return {
+          id: 'a-1',
+          providerId: 'prov-a',
+          model: req.model,
+          content:
+            'We should recommend SQLite for local-first single-node deployments.',
+          finishReason: 'stop',
+          latencyMs: 42,
+          usage: { promptTokens: 20, completionTokens: 15, totalTokens: 35 },
+        };
+      } finally {
+        inFlight -= 1;
+      }
     });
 
     const adapterB = createMockAdapter('prov-b', async req => {
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
-      await new Promise(resolve => setTimeout(resolve, slowDelayMs));
-      inFlight -= 1;
-      if (req.signal?.aborted) throw new Error('aborted');
-      if (failModelB) throw new Error('Simulated provider B outage');
-      return {
-        id: 'b-1',
-        providerId: 'prov-b',
-        model: req.model,
-        content:
-          'Do not recommend SQLite for multi-replica clusters; use PostgreSQL.',
-        finishReason: 'stop',
-        latencyMs: 45,
-        usage: { promptTokens: 20, completionTokens: 18, totalTokens: 38 },
-      };
+      try {
+        await waitWithAbort(slowDelayMs, req.signal);
+        if (req.signal?.aborted) throw new Error('aborted');
+        if (failModelB) throw new Error('Simulated provider B outage');
+        return {
+          id: 'b-1',
+          providerId: 'prov-b',
+          model: req.model,
+          content:
+            'Do not recommend SQLite for multi-replica clusters; use PostgreSQL.',
+          finishReason: 'stop',
+          latencyMs: 45,
+          usage: { promptTokens: 20, completionTokens: 18, totalTokens: 38 },
+        };
+      } finally {
+        inFlight -= 1;
+      }
     });
 
     const adapterJudge = createMockAdapter('prov-judge', async req => {
@@ -438,10 +475,11 @@ test('Parallel Fusion executes cross-provider drafts concurrently, runs separate
       };
     });
 
+    const store = new LocalFusionStore(tempDir);
     const service = new FusionOrchestrationService({
       enabled: true,
       intelligence: intel,
-      store: new LocalFusionStore(tempDir),
+      store,
       resolveAdapter: pid =>
         pid === 'prov-a'
           ? adapterA
@@ -574,11 +612,20 @@ test('Parallel Fusion executes cross-provider drafts concurrently, runs separate
     assert.equal(started.status, 'running');
     const cancelRes = service.cancelExecution('alice', started.executionId);
     assert.equal(cancelRes.cancelled, true);
-    await new Promise(resolve => setTimeout(resolve, 350));
+    const deadline = Date.now() + 2000;
+    let persisted = null;
+    while (Date.now() < deadline) {
+      if (inFlight === 0) {
+        persisted = await store.get('alice', started.executionId);
+        if (persisted?.status === 'cancelled') break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
     const cancelledRecord = await service.getExecution(
       'alice',
       started.executionId
     );
+    assert.equal(persisted?.status, 'cancelled');
     assert.equal(cancelledRecord?.status, 'cancelled');
     assert.equal(judgeCalls, beforeJudge);
     assert.equal(synthCalls, beforeSynth);
@@ -611,23 +658,23 @@ test('Production Express /api/fusion routes enforce auth and serve intelligence,
   app.use(express.json());
   app.use('/api/fusion', fusionRouter);
   const server = http.createServer(app);
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const addr = server.address();
-  const baseUrl = `http://127.0.0.1:${addr.port}`;
-  const testUser = await userModel.createUser({
-    username: 'stage2_tester',
-    email: 'stage2-tester@example.test',
-    password: 'Stage2-Test-Password-1!',
-    role: 'user',
-    accountStatus: 'active',
-  });
-  const token = await authService.issueSession(testUser, {
-    kind: 'signup',
-    ip: '127.0.0.1',
-    userAgent: 'node-test',
-  });
-
   try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const testUser = await userModel.createUser({
+      username: 'stage2_tester',
+      email: 'stage2-tester@example.test',
+      password: 'Stage2-Test-Password-1!',
+      role: 'user',
+      accountStatus: 'active',
+    });
+    const token = await authService.issueSession(testUser, {
+      kind: 'signup',
+      ip: '127.0.0.1',
+      userAgent: 'node-test',
+    });
+
     // Unauthenticated rejected with 401
     const unauth = await fetch(`${baseUrl}/api/fusion/intelligence`);
     assert.equal(unauth.status, 401);
@@ -675,13 +722,15 @@ test('Production Express /api/fusion routes enforce auth and serve intelligence,
     assert.equal(routeJson.data.mode, 'cost-aware');
     assert.equal(routeJson.data.selectedKey, 'mock-local:local-7b');
   } finally {
-    await new Promise(resolve => server.close(resolve));
+    server.closeAllConnections?.();
+    if (server.listening) {
+      await new Promise((resolve, reject) =>
+        server.close(err => (err ? reject(err) : resolve()))
+      );
+    }
     if (prevEnabled === undefined) delete process.env.FUSION_ENABLED;
     else process.env.FUSION_ENABLED = prevEnabled;
-    if (typeof appPersistence?.close === 'function') {
-      await appPersistence.close().catch(() => {});
-    }
-    await fs.rm(testEnvDir, { recursive: true, force: true });
+    await cleanupTestEnv();
   }
 });
 

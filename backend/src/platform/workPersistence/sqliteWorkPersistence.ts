@@ -105,6 +105,53 @@ export class SQLiteWorkPersistence implements WorkPersistenceRepository {
     }
   }
 
+  async createIdleTask(
+    task: WorkTaskRow,
+    limits: WorkAdmissionLimits
+  ): Promise<void> {
+    this.database
+      .transaction(() => {
+        this.assertUserCanUseWork(task.user_id);
+        this.assertTaskAdmission(task.user_id, limits);
+        this.database
+          .prepare(
+            `INSERT INTO work_tasks (
+             id, user_id, title, model, provider_type, provider_id, status,
+             network_enabled, volume_name, container_name, host_path, policy_id,
+             preview_url, preview_status, preview_upstream_host,
+             preview_upstream_port, persona_id, status_blurb, is_agent,
+             last_seen_at, approvals_enabled, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            task.id,
+            task.user_id,
+            task.title,
+            task.model,
+            task.provider_type,
+            task.provider_id,
+            task.status,
+            task.network_enabled,
+            task.volume_name,
+            task.container_name,
+            task.host_path,
+            task.policy_id,
+            task.preview_url,
+            task.preview_status,
+            task.preview_upstream_host,
+            task.preview_upstream_port,
+            task.persona_id,
+            task.status_blurb,
+            task.is_agent,
+            task.last_seen_at,
+            task.approvals_enabled,
+            task.created_at,
+            task.updated_at
+          );
+      })
+      .immediate();
+  }
+
   async createTaskWithRun(
     input: CreateWorkTaskBundle,
     enqueuer: TransactionalWorkExecutionEnqueuer

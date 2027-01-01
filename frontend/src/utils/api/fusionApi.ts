@@ -18,11 +18,13 @@
 import type {
   ApiResponse,
   CapabilityName,
+  ChatMessage,
   FusionAvailability,
   FusionEstimateResult,
   FusionExecutionRecord,
   FusionRouteOutcome,
   FusionTaskPlan,
+  FusionTokenUsage,
 } from '@/types';
 import { isDemoMode } from '@/utils/demoMode';
 import { api, createDemoResponse } from './client';
@@ -101,8 +103,16 @@ export const fusionApi = {
     return response.data;
   },
 
-  planTask: async (prompt: string): Promise<ApiResponse<FusionTaskPlan>> => {
-    const response = await api.post('/fusion/plan', { prompt });
+  planTask: async (
+    prompt: string,
+    context?: {
+      hasImages?: boolean;
+      hasAudio?: boolean;
+      hasVideo?: boolean;
+      attachmentCount?: number;
+    }
+  ): Promise<ApiResponse<FusionTaskPlan>> => {
+    const response = await api.post('/fusion/plan', { prompt, ...context });
     return response.data;
   },
 
@@ -186,6 +196,49 @@ export const fusionApi = {
     return response.data;
   },
 
+  refreshCatalog: async (options?: {
+    forceRefresh?: boolean;
+  }): Promise<
+    ApiResponse<{
+      summary: {
+        refreshedAt: string;
+        providersSynced: number;
+        modelsDiscovered: number;
+        prunedModels: number;
+        prunedDeployments: number;
+        ollamaModels: number;
+      };
+      snapshot: UnifiedCatalogSnapshot;
+    }>
+  > => {
+    if (isDemoMode()) {
+      return createDemoResponse({
+        summary: {
+          refreshedAt: new Date().toISOString(),
+          providersSynced: 0,
+          modelsDiscovered: 0,
+          prunedModels: 0,
+          prunedDeployments: 0,
+          ollamaModels: 0,
+        },
+        snapshot: {
+          generatedAt: new Date().toISOString(),
+          totalDeployments: 0,
+          availableDeployments: 0,
+          unavailableDeployments: 0,
+          familyCount: 0,
+          families: [],
+          deployments: [],
+          selectedDeploymentKey: null,
+        },
+      });
+    }
+    const response = await api.post('/fusion/catalog/refresh', {
+      forceRefresh: options?.forceRefresh !== false,
+    });
+    return response.data;
+  },
+
   getRoles: async (): Promise<ApiResponse<ModelRoleView[]>> => {
     if (isDemoMode()) return createDemoResponse<ModelRoleView[]>([]);
     const response = await api.get('/fusion/roles');
@@ -240,7 +293,12 @@ export const fusionApi = {
     workerPoolKeys?: string[];
     images?: string[];
     allowExternalMedia?: boolean;
+    workspaceEnabled?: boolean;
+    workTaskId?: string;
     executionId?: string;
+    sessionId?: string;
+    userMessageId?: string;
+    assistantMessageId?: string;
   }): Promise<ApiResponse<SupervisorExecutionView>> => {
     const response = await api.post('/fusion/decision/execute', payload);
     return response.data;
@@ -258,7 +316,12 @@ export const fusionApi = {
     workerPoolKeys?: string[];
     images?: string[];
     allowExternalMedia?: boolean;
+    workspaceEnabled?: boolean;
+    workTaskId?: string;
     executionId?: string;
+    sessionId?: string;
+    userMessageId?: string;
+    assistantMessageId?: string;
   }): Promise<ApiResponse<SupervisorExecutionView>> => {
     const response = await api.post('/fusion/supervisor/execute', payload);
     return response.data;
@@ -269,6 +332,15 @@ export const fusionApi = {
   > => {
     if (isDemoMode()) return createDemoResponse<SupervisorExecutionView[]>([]);
     const response = await api.get('/fusion/supervisor/executions');
+    return response.data;
+  },
+
+  getSupervisorExecution: async (
+    executionId: string
+  ): Promise<ApiResponse<SupervisorExecutionView>> => {
+    const response = await api.get(
+      `/fusion/supervisor/executions/${encodeURIComponent(executionId)}`
+    );
     return response.data;
   },
 
@@ -305,6 +377,11 @@ export interface ModelDeploymentView {
     maxOutputTokens: number | null;
     inputModalities: string[];
     outputModalities: string[];
+    reasoning?: { supported: boolean | null; status: string } | null;
+    tools?: { supported: boolean | null; status: string } | null;
+    structuredOutput?: { supported: boolean | null; status: string } | null;
+    vision?: { supported: boolean | null; status: string } | null;
+    coding?: { supported: boolean | null; status: string } | null;
     pricing: { tier: string; source: string; verifiedAt: string | null };
     observedLatencyMs: number | null;
     verificationStatus: string;
@@ -354,6 +431,8 @@ export interface ModelRoleView {
   };
   resolvedPrimary: string | null;
   resolvedBackups: string[];
+  backupStatus?: 'available' | 'single_model_no_backup' | 'none_eligible';
+  compatibilityWarnings?: string[];
   recommendationReasons: string[];
 }
 
@@ -394,11 +473,23 @@ export interface SupervisorExecutionView {
   supervisorPrimaryKey: string | null;
   supervisorActualKey: string | null;
   supervisorBackupActivated: boolean;
+  supervisorBackupStatus?:
+    'available' | 'single_model_no_backup' | 'none_eligible';
+  supervisorSelectionReasons?: string[];
   stoppingReason: string;
   correctionCyclesCompleted: number;
   mockExecution: boolean;
   workers: SupervisorWorkerView[];
   finalOutput: string | null;
+  error?: string | null;
+  usage?: FusionTokenUsage;
+  sessionMessage?: ChatMessage;
+  userMessage?: ChatMessage;
+  workspace?: {
+    workTaskId: string;
+    previewUrl?: string | null;
+    previewStatus?: string;
+  };
   integration?: {
     evidence: string[];
     agreements: string[];

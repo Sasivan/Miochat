@@ -372,7 +372,9 @@
       "toolsOff": "Das Modell für diese Nachricht Werkzeuge aufrufen lassen",
       "thinkingOn": "Nachdenken aktiv ({{level}})",
       "thinkingOff": "Vor dem Antworten nachdenken",
-      "thinkingUpdateFailed": "Die Denken-Einstellung konnte nicht aktualisiert werden"
+      "thinkingUpdateFailed": "Die Denken-Einstellung konnte nicht aktualisiert werden",
+      "externalMediaConsent": "Angehängte(s) Bild(er) an {{target}} senden. Für externe Anbieter ist eine ausdrückliche Zustimmung erforderlich.",
+      "externalMediaConsentRequired": "Bitte bestätigen Sie die Zustimmung für externe Medien, bevor Sie Bilder an einen externen Anbieter senden."
     },
     "session": {
       "new": "Neuer Chat",
@@ -501,7 +503,9 @@
     },
     "message": {
       "sources": "Quellen",
-      "copyFailed": "Kopieren in die Zwischenablage nicht möglich"
+      "copyFailed": "Kopieren in die Zwischenablage nicht möglich",
+      "fallbackUsed": "Backup verwendet",
+      "partialResult": "Teilergebnis"
     },
     "toasts": {
       "chatCreated": "Neuer Chat erstellt",
@@ -641,6 +645,17 @@
         "via": "{{model}} über {{provider}}",
         "inputTokens": "{{tokens}} Eingabe-Tokens"
       }
+    },
+    "modes": {
+      "label": "Ausführungsmodus",
+      "direct": "Direkt",
+      "auto": "Auto",
+      "decision": "Entscheidung",
+      "fusion": "Fusion"
+    },
+    "progress": {
+      "submittingDecision": "Aufgabe wird an den Decision Supervisor gesendet...",
+      "submittingFusion": "Aufgabe wird an parallele Fusion-Worker gesendet..."
     }
   },
   "sidebar": {
@@ -3566,6 +3581,10 @@
     "providerStatus": "Providers & Models",
     "configure": "Configure",
     "availableModels": "Available models",
+    "eligibleChatModels": "Eligible chat models",
+    "registeredDeployments": "Registered deployments",
+    "deploymentBreakdown": "{{available}} available · {{unavailable}} unavailable",
+    "localDeployments": "Local deployments",
     "localModels": "Local models",
     "activeProviders": "Active providers",
     "openModelCatalog": "Open Model Catalog",

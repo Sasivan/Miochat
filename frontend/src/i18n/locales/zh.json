@@ -372,7 +372,9 @@
       "toolsOff": "允许模型在这条消息中调用工具",
       "thinkingOn": "思考已开启 ({{level}})",
       "thinkingOff": "回答前先思考",
-      "thinkingUpdateFailed": "无法更新思考设置"
+      "thinkingUpdateFailed": "无法更新思考设置",
+      "externalMediaConsent": "将附加图像发送至 {{target}}。发送到外部提供商需要明确勾选同意。",
+      "externalMediaConsentRequired": "在向外部提供商发送图像之前，请先确认外部媒体同意。"
     },
     "session": {
       "new": "新对话",
@@ -501,7 +503,9 @@
     },
     "message": {
       "sources": "来源",
-      "copyFailed": "无法复制到剪贴板"
+      "copyFailed": "无法复制到剪贴板",
+      "fallbackUsed": "已使用备用模型",
+      "partialResult": "部分结果"
     },
     "toasts": {
       "chatCreated": "已创建新聊天",
@@ -641,6 +645,17 @@
         "via": "{{model}}（通过 {{provider}}）",
         "inputTokens": "输入 token：{{tokens}}"
       }
+    },
+    "modes": {
+      "label": "执行模式",
+      "direct": "直接",
+      "auto": "自动",
+      "decision": "决策",
+      "fusion": "融合"
+    },
+    "progress": {
+      "submittingDecision": "正在提交任务至决策监督器...",
+      "submittingFusion": "正在提交任务至融合并行工作节点..."
     }
   },
   "sidebar": {
@@ -3566,6 +3581,10 @@
     "providerStatus": "Providers & Models",
     "configure": "Configure",
     "availableModels": "Available models",
+    "eligibleChatModels": "Eligible chat models",
+    "registeredDeployments": "Registered deployments",
+    "deploymentBreakdown": "{{available}} available · {{unavailable}} unavailable",
+    "localDeployments": "Local deployments",
     "localModels": "Local models",
     "activeProviders": "Active providers",
     "openModelCatalog": "Open Model Catalog",

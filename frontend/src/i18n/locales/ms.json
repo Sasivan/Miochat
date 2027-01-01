@@ -372,7 +372,9 @@
       "toolsOff": "Benarkan model memanggil alat untuk mesej ini",
       "thinkingOn": "Pemikiran aktif ({{level}})",
       "thinkingOff": "Fikir sebelum menjawab",
-      "thinkingUpdateFailed": "Tidak dapat mengemas kini tetapan pemikiran"
+      "thinkingUpdateFailed": "Tidak dapat mengemas kini tetapan pemikiran",
+      "externalMediaConsent": "Send attached image(s) to {{target}}. Checked consent is required for external providers.",
+      "externalMediaConsentRequired": "Confirm external media consent before sending images to an external provider."
     },
     "session": {
       "new": "Sembang Baharu",
@@ -501,7 +503,9 @@
     },
     "message": {
       "sources": "Sumber",
-      "copyFailed": "Tidak dapat menyalin ke papan keratan"
+      "copyFailed": "Tidak dapat menyalin ke papan keratan",
+      "fallbackUsed": "Backup used",
+      "partialResult": "Partial result"
     },
     "toasts": {
       "chatCreated": "Chat baharu dicipta",
@@ -641,6 +645,17 @@
         "via": "{{model}} melalui {{provider}}",
         "inputTokens": "{{tokens}} token input"
       }
+    },
+    "modes": {
+      "label": "Execution mode",
+      "direct": "Direct",
+      "auto": "Auto",
+      "decision": "Decision",
+      "fusion": "Fusion"
+    },
+    "progress": {
+      "submittingDecision": "Submitting task to Decision Supervisor...",
+      "submittingFusion": "Submitting task to Fusion parallel workers..."
     }
   },
   "sidebar": {
@@ -3566,6 +3581,10 @@
     "providerStatus": "Providers & Models",
     "configure": "Configure",
     "availableModels": "Available models",
+    "eligibleChatModels": "Eligible chat models",
+    "registeredDeployments": "Registered deployments",
+    "deploymentBreakdown": "{{available}} available · {{unavailable}} unavailable",
+    "localDeployments": "Local deployments",
     "localModels": "Local models",
     "activeProviders": "Active providers",
     "openModelCatalog": "Open Model Catalog",

@@ -621,6 +621,12 @@ export const FusionPanel: React.FC<FusionPanelProps> = ({
                       data-testid='fusion-provider-diversity'
                       className='text-[11px] tabular-nums text-ink-muted'
                     >
+                      {
+                        availability.models.filter(
+                          m => m.hasAdapter && !m.inCooldown
+                        ).length
+                      }{' '}
+                      eligible / {availability.models.length} registered ·{' '}
                       {providerDiversity.count} provider
                       {providerDiversity.count === 1 ? '' : 's'}
                     </span>

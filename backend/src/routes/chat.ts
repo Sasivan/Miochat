@@ -87,7 +87,19 @@ import {
   type GatewayRouteDependencies,
 } from '../services/gateway/chatRouteAdapter.js';
 import type { CapabilityName } from '../services/gateway/contract.js';
+import { defaultSupervisorService } from '../services/gateway/supervisor.js';
+import { buildStage1RegistryForPlugin } from '../services/gateway/fusionBridge.js';
+import {
+  UploadValidationError,
+  validateImageAttachments,
+} from '../services/gateway/uploadGuard.js';
 import { executeAgentInChatSession } from '../services/agentChatBridge.js';
+import {
+  ChatWorkspaceError,
+  getSessionWorkspaceSnapshot,
+  resolveOrCreateWorkspaceForSession,
+  setWorkspaceEnabledForSession,
+} from '../services/chatWorkIntegrationService.js';
 
 const gatewayRouteDeps: GatewayRouteDependencies = {
   getSession: async (sessionId, userId) =>
@@ -335,6 +347,142 @@ router.get(
       res.status(500).json({
         success: false,
         error: getErrorMessage(error, 'Failed to get session'),
+      });
+    }
+  }
+);
+
+// Inspect, enable, or disable the persistent Work workspace bound to a chat session
+router.get(
+  '/sessions/:sessionId/workspace',
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const sessionId = String(req.params.sessionId || '').trim();
+      const userId = req.user?.userId || 'default';
+      const requestedPath =
+        typeof req.query.path === 'string' && req.query.path.trim()
+          ? req.query.path.trim()
+          : '.';
+      const snapshot = await getSessionWorkspaceSnapshot(
+        userId,
+        sessionId,
+        requestedPath
+      );
+      res.json({
+        success: true,
+        data: {
+          enabled: snapshot.enabled,
+          workTaskId: snapshot.workTaskId,
+          task: snapshot.task,
+          path: snapshot.path,
+          files: snapshot.files,
+          runtimeAvailable: snapshot.runtimeAvailable,
+          runtimeKind: snapshot.runtimeKind,
+          ...(snapshot.runtimeError
+            ? { runtimeError: snapshot.runtimeError }
+            : {}),
+          ...(snapshot.toolchains ? { toolchains: snapshot.toolchains } : {}),
+        },
+      });
+    } catch (error: unknown) {
+      const status =
+        error instanceof ChatWorkspaceError
+          ? error.status
+          : typeof (error as { status?: unknown })?.status === 'number'
+            ? (error as { status: number }).status
+            : 500;
+      res.status(status).json({
+        success: false,
+        error: getErrorMessage(error, 'Failed to load chat workspace'),
+      });
+    }
+  }
+);
+
+router.post(
+  '/sessions/:sessionId/workspace',
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const sessionId = String(req.params.sessionId || '').trim();
+      const userId = req.user?.userId || 'default';
+      const enabled =
+        typeof req.body?.enabled === 'boolean' ? req.body.enabled : true;
+      const snapshot = await setWorkspaceEnabledForSession(
+        userId,
+        sessionId,
+        enabled,
+        { deleteTask: req.body?.deleteTask === true }
+      );
+      res.json({
+        success: true,
+        data: {
+          enabled: snapshot.enabled,
+          workTaskId: snapshot.workTaskId,
+          task: snapshot.task,
+          path: snapshot.path,
+          files: snapshot.files,
+          runtimeAvailable: snapshot.runtimeAvailable,
+          runtimeKind: snapshot.runtimeKind,
+          ...(snapshot.runtimeError
+            ? { runtimeError: snapshot.runtimeError }
+            : {}),
+          ...(snapshot.toolchains ? { toolchains: snapshot.toolchains } : {}),
+        },
+      });
+    } catch (error: unknown) {
+      const status =
+        error instanceof ChatWorkspaceError
+          ? error.status
+          : typeof (error as { status?: unknown })?.status === 'number'
+            ? (error as { status: number }).status
+            : 500;
+      res.status(status).json({
+        success: false,
+        error: getErrorMessage(error, 'Failed to update chat workspace'),
+      });
+    }
+  }
+);
+
+router.delete(
+  '/sessions/:sessionId/workspace',
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const sessionId = String(req.params.sessionId || '').trim();
+      const userId = req.user?.userId || 'default';
+      const deleteTask = req.query.deleteTask === 'true';
+      const snapshot = await setWorkspaceEnabledForSession(
+        userId,
+        sessionId,
+        false,
+        { deleteTask }
+      );
+      res.json({
+        success: true,
+        data: {
+          enabled: snapshot.enabled,
+          workTaskId: snapshot.workTaskId,
+          task: snapshot.task,
+          path: snapshot.path,
+          files: snapshot.files,
+          runtimeAvailable: snapshot.runtimeAvailable,
+          runtimeKind: snapshot.runtimeKind,
+          ...(snapshot.runtimeError
+            ? { runtimeError: snapshot.runtimeError }
+            : {}),
+          ...(snapshot.toolchains ? { toolchains: snapshot.toolchains } : {}),
+        },
+      });
+    } catch (error: unknown) {
+      const status =
+        error instanceof ChatWorkspaceError
+          ? error.status
+          : typeof (error as { status?: unknown })?.status === 'number'
+            ? (error as { status: number }).status
+            : 500;
+      res.status(status).json({
+        success: false,
+        error: getErrorMessage(error, 'Failed to detach chat workspace'),
       });
     }
   }
@@ -598,6 +746,24 @@ router.post(
         });
         return;
       }
+      const rawImages = Array.isArray(req.body?.images)
+        ? req.body.images
+        : undefined;
+      let validatedImages: string[] | undefined;
+      if (rawImages && rawImages.length > 0) {
+        try {
+          validatedImages = validateImageAttachments(rawImages);
+        } catch (uploadErr) {
+          if (uploadErr instanceof UploadValidationError) {
+            res.status(uploadErr.httpStatus).json({
+              success: false,
+              error: uploadErr.message,
+            });
+            return;
+          }
+          throw uploadErr;
+        }
+      }
       const userId = req.user?.userId || 'default';
       const session = await chatService.getSession(sessionId, userId);
       if (!session) {
@@ -614,6 +780,9 @@ router.post(
         {
           role: 'user',
           content: message,
+          ...(validatedImages && validatedImages.length > 0
+            ? { images: validatedImages }
+            : {}),
         },
         userId
       );
@@ -719,6 +888,10 @@ router.post(
             req.body?.requiredCapabilities
           ),
           allowExternalMedia: req.body?.allowExternalMedia === true,
+          registry: buildStage1RegistryForPlugin(
+            preparedGeneration.activePlugin,
+            preparedGeneration.actualModelName
+          ),
           extraProviderMetadata:
             Object.keys(extraProviderMetadata).length > 0
               ? extraProviderMetadata
@@ -878,6 +1051,41 @@ router.post(
       return;
     }
 
+    let validatedImages: string[] | undefined;
+    if (req.body?.images !== undefined) {
+      try {
+        const sanitized = validateImageAttachments(req.body.images);
+        validatedImages = sanitized.length > 0 ? sanitized : undefined;
+      } catch (uploadErr) {
+        if (uploadErr instanceof UploadValidationError) {
+          res.status(uploadErr.httpStatus).json({
+            success: false,
+            code: uploadErr.code,
+            error: uploadErr.message,
+          });
+          return;
+        }
+        throw uploadErr;
+      }
+    }
+
+    const rawMode = req.body?.executionMode;
+    let executionMode: 'direct' | 'auto' | undefined;
+    if (rawMode !== undefined) {
+      if (rawMode === 'chat' || rawMode === 'direct') {
+        executionMode = 'direct';
+      } else if (rawMode === 'auto') {
+        executionMode = 'auto';
+      } else {
+        res.status(400).json({
+          success: false,
+          error: 'executionMode must be "direct" or "auto"',
+        });
+        return;
+      }
+    }
+    const allowExternalMedia = req.body?.allowExternalMedia === true;
+
     let responseFinished = false;
     let prematureClose = req.aborted || res.destroyed;
     let queuedJobId: string | undefined;
@@ -917,14 +1125,25 @@ router.post(
     req.socket.once('close', onPrematureClose);
     res.once('close', onPrematureClose);
     res.once('finish', onResponseFinished);
+    const workspaceEnabled =
+      typeof req.body?.workspaceEnabled === 'boolean'
+        ? req.body.workspaceEnabled
+        : undefined;
     try {
+      if (workspaceEnabled === true) {
+        await resolveOrCreateWorkspaceForSession(userId, sessionId, {
+          enableWorkspace: true,
+        });
+      } else if (workspaceEnabled === false) {
+        await setWorkspaceEnabledForSession(userId, sessionId, false);
+      }
       const queued = await chatService.queueDurableGeneration({
         sessionId,
         userId,
         userMessageId,
         assistantMessageId,
         message,
-        images,
+        images: validatedImages ?? images,
         options,
         webSearch: req.body?.webSearch === true,
         tools: req.body?.tools === true,
@@ -937,6 +1156,9 @@ router.post(
           : {}),
         regenerate,
         originalMessageId,
+        ...(executionMode ? { executionMode } : {}),
+        ...(allowExternalMedia ? { allowExternalMedia: true } : {}),
+        ...(workspaceEnabled !== undefined ? { workspaceEnabled } : {}),
         ...(req.body?.modelOverride &&
         typeof req.body.modelOverride === 'object' &&
         typeof req.body.modelOverride.model === 'string'
@@ -1024,9 +1246,16 @@ router.post(
       return;
     }
 
-    // Abort any active in-process gateway stream for this session before
-    // recording durable cancellation intent.
+    // Abort any active in-process gateway stream or supervisor execution
+    // before recording durable cancellation intent.
     stopGatewaySession(sessionId);
+    const executionId =
+      typeof req.body?.executionId === 'string' && req.body.executionId.trim()
+        ? req.body.executionId.trim()
+        : undefined;
+    if (executionId) {
+      defaultSupervisorService.cancelExecution(userId, executionId);
+    }
 
     // This is one SQL decision: completion already committed, or cancellation
     // intent plus any existing natural-key job cancellation commit together.
@@ -1399,11 +1628,23 @@ router.post(
         });
         return;
       }
-      const normalizedImages = Array.isArray(images)
-        ? images.filter(
-            (img): img is string => typeof img === 'string' && img.length > 0
-          )
-        : undefined;
+      let normalizedImages: string[] | undefined;
+      if (images !== undefined) {
+        try {
+          const validated = validateImageAttachments(images);
+          normalizedImages = validated.length > 0 ? validated : undefined;
+        } catch (uploadErr) {
+          if (uploadErr instanceof UploadValidationError) {
+            res.status(uploadErr.httpStatus).json({
+              success: false,
+              code: uploadErr.code,
+              error: uploadErr.message,
+            });
+            return;
+          }
+          throw uploadErr;
+        }
+      }
       const userId = req.user?.userId || 'default';
       const session = await chatService.getSession(sessionId, userId);
       if (!session) {
@@ -1712,6 +1953,10 @@ router.post(
               req.body?.requiredCapabilities
             ),
             allowExternalMedia: req.body?.allowExternalMedia === true,
+            registry: buildStage1RegistryForPlugin(
+              activePlugin,
+              actualModelName
+            ),
             extraProviderMetadata,
             signal,
             assertPersistenceAllowed: () =>

@@ -316,4 +316,50 @@ export const workApi = {
     api
       .post(`${taskPath(taskId)}/preview/stop`)
       .then(response => response.data),
+
+  deleteFile: (
+    taskId: string,
+    path: string,
+    recursive = false
+  ): Promise<
+    ApiResponse<{ path: string; type: 'file' | 'directory' | 'symlink' }>
+  > =>
+    api
+      .delete(`${taskPath(taskId)}/file`, {
+        params: {
+          path,
+          ...(recursive ? { recursive: 'true' } : {}),
+        },
+      })
+      .then(response => response.data),
+
+  moveFile: (
+    taskId: string,
+    from: string,
+    to: string
+  ): Promise<ApiResponse<{ from: string; to: string }>> =>
+    api
+      .post(`${taskPath(taskId)}/file/move`, { from, to })
+      .then(response => response.data),
+
+  runCommand: (
+    taskId: string,
+    command: string,
+    timeoutMs?: number
+  ): Promise<ApiResponse<WorkCommandResult>> =>
+    api
+      .post(`${taskPath(taskId)}/command`, {
+        command,
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      })
+      .then(response => response.data),
 };
+
+export interface WorkCommandResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  output: string;
+  timedOut?: boolean;
+  truncated?: boolean;
+}

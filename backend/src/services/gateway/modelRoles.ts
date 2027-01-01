@@ -173,6 +173,46 @@ export interface RoleFallbackEvent {
   at: string;
 }
 
+const NON_SUPERVISION_MODEL_RE =
+  /\b(embed|embedding|rerank|whisper|tts|stt|transcribe|imagen|dall-e|flux|stable-diffusion|bge-|e5-|nomic-embed)\b/i;
+
+function isSupervisionRole(role: ModelRoleId): boolean {
+  return (
+    role === 'decision_supervisor' ||
+    role === 'decision_supervisor_backups' ||
+    role === 'fusion_supervisor' ||
+    role === 'fusion_supervisor_backups' ||
+    role === 'judge_reviewer' ||
+    role === 'synthesizer'
+  );
+}
+
+/**
+ * Returns true if the deployment is suitable for planning, judging, or
+ * synthesis (excludes embedding-only, audio-only, image-gen-only, and
+ * unavailable/quarantined models).
+ */
+export function isDeploymentSuitableForSupervision(
+  deployment: ModelDeploymentRecord
+): boolean {
+  if (deployment.availability !== 'available') return false;
+  if (deployment.deprecated) return false;
+  if (deployment.capabilities.embeddings === true) return false;
+  if (NON_SUPERVISION_MODEL_RE.test(deployment.providerModelId)) return false;
+  const inMods = deployment.capabilities.inputModalities;
+  const outMods = deployment.capabilities.outputModalities;
+  // Exclude image-generation-only or audio-only deployments that do not output text.
+  if (!outMods.includes('text') && outMods.length > 0) return false;
+  if (
+    deployment.capabilities.imageOutput === true &&
+    !outMods.includes('text')
+  ) {
+    return false;
+  }
+  if (!inMods.includes('text') && inMods.length > 0) return false;
+  return true;
+}
+
 /**
  * Evidence-based candidate scoring for role recommendations.
  * Never ranks a deployment higher solely because of its brand/marketing name.
@@ -187,10 +227,26 @@ export function scoreDeploymentForRole(
   if (deployment.availability !== 'available') {
     return { score: -1, reasons: [`unavailable:${deployment.availability}`] };
   }
+  if (
+    isSupervisionRole(role) &&
+    !isDeploymentSuitableForSupervision(deployment)
+  ) {
+    return { score: -1, reasons: ['unsuitable_for_supervision'] };
+  }
   for (const cap of def.requiredCapabilities) {
     if (!matchesCapability(deployment, cap)) {
       return { score: -1, reasons: [`missing_capability:${cap}`] };
     }
+  }
+  if (
+    def.minContextWindow &&
+    deployment.capabilities.contextWindow !== null &&
+    deployment.capabilities.contextWindow < def.minContextWindow
+  ) {
+    return {
+      score: -1,
+      reasons: [`context_below_min_${def.minContextWindow}`],
+    };
   }
 
   let score = 0;
@@ -406,8 +462,11 @@ export class ModelRoleRegistry {
     primary: ModelDeploymentRecord | null;
     backups: ModelDeploymentRecord[];
     pool: ModelDeploymentRecord[];
+    backupStatus: 'available' | 'single_model_no_backup' | 'none_eligible';
+    compatibilityWarnings: string[];
     recommendationReasons: string[];
   } {
+    const def = MODEL_ROLE_DEFINITIONS[role];
     const byKey = new Map(deployments.map(d => [d.deploymentKey, d]));
     const saved = this.getUserMap(userId).get(role);
 
@@ -424,9 +483,37 @@ export class ModelRoleRegistry {
       );
 
     if (saved && saved.mode === 'pinned') {
+      const compatibilityWarnings: string[] = [];
       const pinnedPrimary = saved.primaryDeploymentKey
         ? (byKey.get(saved.primaryDeploymentKey) ?? null)
         : null;
+      if (saved.primaryDeploymentKey && !pinnedPrimary) {
+        compatibilityWarnings.push(
+          `Pinned primary "${saved.primaryDeploymentKey}" is no longer present in the catalog.`
+        );
+      } else if (pinnedPrimary) {
+        if (pinnedPrimary.availability !== 'available') {
+          compatibilityWarnings.push(
+            `Pinned primary "${pinnedPrimary.deploymentKey}" is currently ${pinnedPrimary.availability}.`
+          );
+        }
+        for (const cap of def.requiredCapabilities) {
+          if (!matchesCapability(pinnedPrimary, cap)) {
+            compatibilityWarnings.push(
+              `Pinned primary "${pinnedPrimary.deploymentKey}" lacks required capability "${cap}".`
+            );
+          }
+        }
+        if (
+          def.minContextWindow &&
+          pinnedPrimary.capabilities.contextWindow !== null &&
+          pinnedPrimary.capabilities.contextWindow < def.minContextWindow
+        ) {
+          compatibilityWarnings.push(
+            `Pinned primary "${pinnedPrimary.deploymentKey}" context (${pinnedPrimary.capabilities.contextWindow}) is below recommended minimum (${def.minContextWindow}).`
+          );
+        }
+      }
       const pinnedBackups = saved.backupDeploymentKeys
         .map(k => byKey.get(k))
         .filter((d): d is ModelDeploymentRecord => Boolean(d));
@@ -441,12 +528,29 @@ export class ModelRoleRegistry {
           pool.push(candidate);
         }
       }
+      const backupStatus:
+        'available' | 'single_model_no_backup' | 'none_eligible' =
+        pool.length === 0
+          ? 'none_eligible'
+          : pinnedBackups.some(
+                b => b.deploymentKey !== pinnedPrimary?.deploymentKey
+              )
+            ? 'available'
+            : 'single_model_no_backup';
+      const recommendationReasons = [
+        'pinned_by_user_or_admin',
+        ...(backupStatus === 'single_model_no_backup'
+          ? ['single_model_no_backup: no alternative backup configured']
+          : []),
+      ];
       return {
         assignment: saved,
         primary: pinnedPrimary,
         backups: pinnedBackups,
         pool,
-        recommendationReasons: ['pinned_by_user_or_admin'],
+        backupStatus,
+        compatibilityWarnings,
+        recommendationReasons,
       };
     }
 
@@ -469,6 +573,24 @@ export class ModelRoleRegistry {
     const recommendedPrimary = orderedScored[0]?.deployment ?? null;
     const recommendedBackups = orderedScored.slice(1, 6).map(s => s.deployment);
     const pool = orderedScored.slice(0, 6).map(s => s.deployment);
+    const backupStatus:
+      'available' | 'single_model_no_backup' | 'none_eligible' =
+      pool.length === 0
+        ? 'none_eligible'
+        : recommendedBackups.length > 0
+          ? 'available'
+          : 'single_model_no_backup';
+
+    const recommendationReasons = orderedScored[0]
+      ? [
+          ...orderedScored[0].reasons,
+          ...(backupStatus === 'single_model_no_backup'
+            ? [
+                'single_model_no_backup: no alternative eligible deployment available',
+              ]
+            : []),
+        ]
+      : ['no_eligible_deployment_found'];
 
     return {
       assignment: saved ?? {
@@ -483,9 +605,9 @@ export class ModelRoleRegistry {
       primary: recommendedPrimary,
       backups: recommendedBackups,
       pool,
-      recommendationReasons: orderedScored[0]?.reasons ?? [
-        'no_eligible_deployment_found',
-      ],
+      backupStatus,
+      compatibilityWarnings: [],
+      recommendationReasons,
     };
   }
 
@@ -502,6 +624,8 @@ export class ModelRoleRegistry {
         assignment: resolved.assignment,
         resolvedPrimary: resolved.primary?.deploymentKey ?? null,
         resolvedBackups: resolved.backups.map(d => d.deploymentKey),
+        backupStatus: resolved.backupStatus,
+        compatibilityWarnings: resolved.compatibilityWarnings,
         recommendationReasons: resolved.recommendationReasons,
       };
     });

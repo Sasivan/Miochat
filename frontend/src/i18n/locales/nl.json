@@ -372,7 +372,9 @@
       "toolsOff": "Het model gereedschappen laten aanroepen voor dit bericht",
       "thinkingOn": "Nadenken aan ({{level}})",
       "thinkingOff": "Nadenken voor het antwoord",
-      "thinkingUpdateFailed": "Kon de denkinstelling niet bijwerken"
+      "thinkingUpdateFailed": "Kon de denkinstelling niet bijwerken",
+      "externalMediaConsent": "Send attached image(s) to {{target}}. Checked consent is required for external providers.",
+      "externalMediaConsentRequired": "Confirm external media consent before sending images to an external provider."
     },
     "session": {
       "new": "Nieuwe chat",
@@ -501,7 +503,9 @@
     },
     "message": {
       "sources": "Bronnen",
-      "copyFailed": "Kon niet naar het klembord kopiëren"
+      "copyFailed": "Kon niet naar het klembord kopiëren",
+      "fallbackUsed": "Backup used",
+      "partialResult": "Partial result"
     },
     "toasts": {
       "chatCreated": "Nieuwe chat aangemaakt",
@@ -641,6 +645,17 @@
         "via": "{{model}} via {{provider}}",
         "inputTokens": "{{tokens}} invoertokens"
       }
+    },
+    "modes": {
+      "label": "Execution mode",
+      "direct": "Direct",
+      "auto": "Auto",
+      "decision": "Decision",
+      "fusion": "Fusion"
+    },
+    "progress": {
+      "submittingDecision": "Submitting task to Decision Supervisor...",
+      "submittingFusion": "Submitting task to Fusion parallel workers..."
     }
   },
   "sidebar": {
@@ -3566,6 +3581,10 @@
     "providerStatus": "Providers & Models",
     "configure": "Configure",
     "availableModels": "Available models",
+    "eligibleChatModels": "Eligible chat models",
+    "registeredDeployments": "Registered deployments",
+    "deploymentBreakdown": "{{available}} available · {{unavailable}} unavailable",
+    "localDeployments": "Local deployments",
     "localModels": "Local models",
     "activeProviders": "Active providers",
     "openModelCatalog": "Open Model Catalog",

@@ -118,6 +118,8 @@ export interface PluginToolLoopOptions {
    * Read-only tools and standing approvals behave the same either way.
    */
   approvals?: 'interactive' | 'deny';
+  /** Maximum tool rounds for this turn (default MAX_TOOL_ROUNDS = 8, cap 32). */
+  maxRounds?: number;
   signal?: AbortSignal;
 }
 
@@ -399,13 +401,18 @@ export function runPluginToolLoop(options: PluginToolLoopOptions): {
       | { promptMs?: number; predictedMs?: number; predictedPerSecond?: number }
       | undefined;
 
-    for (let round = 1; round <= MAX_TOOL_ROUNDS; round++) {
+    const maxRounds = Math.max(
+      1,
+      Math.min(32, Math.trunc(options.maxRounds ?? MAX_TOOL_ROUNDS))
+    );
+
+    for (let round = 1; round <= maxRounds; round++) {
       state.rounds = round;
       throwIfChatGenerationCancelled(options.signal);
 
       // The final permitted round runs without tools so the model must
       // answer instead of requesting work nothing will execute.
-      const roundTools = round < MAX_TOOL_ROUNDS ? tools : [];
+      const roundTools = round < maxRounds ? tools : [];
       const roundCalls: RoundToolCall[] = [];
       let roundContent = '';
       let roundReasoning: string | undefined;

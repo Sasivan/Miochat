@@ -372,7 +372,9 @@
       "toolsOff": "Дозволити моделі викликати інструменти в цьому повідомленні",
       "thinkingOn": "Міркування увімкнено ({{level}})",
       "thinkingOff": "Міркувати перед відповіддю",
-      "thinkingUpdateFailed": "Не вдалося оновити налаштування міркування"
+      "thinkingUpdateFailed": "Не вдалося оновити налаштування міркування",
+      "externalMediaConsent": "Send attached image(s) to {{target}}. Checked consent is required for external providers.",
+      "externalMediaConsentRequired": "Confirm external media consent before sending images to an external provider."
     },
     "session": {
       "new": "Новий чат",
@@ -501,7 +503,9 @@
     },
     "message": {
       "sources": "Джерела",
-      "copyFailed": "Не вдалося скопіювати в буфер обміну"
+      "copyFailed": "Не вдалося скопіювати в буфер обміну",
+      "fallbackUsed": "Backup used",
+      "partialResult": "Partial result"
     },
     "toasts": {
       "chatCreated": "Новий чат створено",
@@ -641,6 +645,17 @@
         "via": "{{model}} через {{provider}}",
         "inputTokens": "Вхідні токени: {{tokens}}"
       }
+    },
+    "modes": {
+      "label": "Execution mode",
+      "direct": "Direct",
+      "auto": "Auto",
+      "decision": "Decision",
+      "fusion": "Fusion"
+    },
+    "progress": {
+      "submittingDecision": "Submitting task to Decision Supervisor...",
+      "submittingFusion": "Submitting task to Fusion parallel workers..."
     }
   },
   "sidebar": {
@@ -3566,6 +3581,10 @@
     "providerStatus": "Providers & Models",
     "configure": "Configure",
     "availableModels": "Available models",
+    "eligibleChatModels": "Eligible chat models",
+    "registeredDeployments": "Registered deployments",
+    "deploymentBreakdown": "{{available}} available · {{unavailable}} unavailable",
+    "localDeployments": "Local deployments",
     "localModels": "Local models",
     "activeProviders": "Active providers",
     "openModelCatalog": "Open Model Catalog",

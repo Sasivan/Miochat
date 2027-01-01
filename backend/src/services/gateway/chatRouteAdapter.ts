@@ -257,6 +257,7 @@ export interface TryExecuteGatewayChatInput {
   options?: Record<string, unknown>;
   requiredCapabilities?: readonly CapabilityName[];
   allowExternalMedia?: boolean;
+  registry?: ModelCapabilityRegistry;
   extraProviderMetadata?: Record<string, unknown>;
   signal?: AbortSignal;
   assertPersistenceAllowed?: () => void;
@@ -303,7 +304,9 @@ export async function tryExecuteGatewayChat(
       }),
   };
 
-  const registry = buildCapabilityRegistryForPlugin(input.plugin, input.model);
+  const registry =
+    input.registry ??
+    buildCapabilityRegistryForPlugin(input.plugin, input.model);
   const turnInput: GatewayTurnInput = {
     sessionId: input.sessionId,
     userId: input.userId,

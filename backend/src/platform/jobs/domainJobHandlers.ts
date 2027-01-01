@@ -477,7 +477,15 @@ const readChatPayload = (value: unknown): DurableChatGenerationInput => {
           'string' ||
         !(
           (record.modelOverride as Record<string, unknown>).model as string
-        ).trim()))
+        ).trim())) ||
+    (record.executionMode !== undefined &&
+      record.executionMode !== 'direct' &&
+      record.executionMode !== 'auto' &&
+      record.executionMode !== 'chat') ||
+    (record.allowExternalMedia !== undefined &&
+      typeof record.allowExternalMedia !== 'boolean') ||
+    (record.workspaceEnabled !== undefined &&
+      typeof record.workspaceEnabled !== 'boolean')
   ) {
     throw new DurableJobExecutionError(
       false,
@@ -489,6 +497,12 @@ const readChatPayload = (value: unknown): DurableChatGenerationInput => {
     ...(record as unknown as DurableChatGenerationInput),
     regenerate: record.regenerate === true,
     tools: record.tools === true,
+    ...(record.allowExternalMedia !== undefined
+      ? { allowExternalMedia: record.allowExternalMedia === true }
+      : {}),
+    ...(record.workspaceEnabled !== undefined
+      ? { workspaceEnabled: record.workspaceEnabled === true }
+      : {}),
   };
 };
 

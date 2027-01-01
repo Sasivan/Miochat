@@ -238,9 +238,7 @@ test('ORCA-P3-002: ModelRoleRegistry excludes unavailable deployments from autom
     intelligence: new ModelCapabilityIntelligenceService(),
   });
   seedDeployments(svc);
-  const all = svc.deploymentRegistry.getDeployments(
-    svc.intelligence
-  );
+  const all = svc.deploymentRegistry.getDeployments(svc.intelligence);
   const resolved = svc.roleRegistry.resolveRolePool(
     'user-1',
     'decision_supervisor',
@@ -273,9 +271,7 @@ test('ORCA-P3-004 & ORCA-P3-005: authorized invoker enforces external media cons
     intelligence: new ModelCapabilityIntelligenceService(),
   });
   seedDeployments(svc);
-  const all = svc.deploymentRegistry.getDeployments(
-    svc.intelligence
-  );
+  const all = svc.deploymentRegistry.getDeployments(svc.intelligence);
   const extVision = all.find(d => d.deploymentKey === 'ext-cloud:vision-pro');
   const textOnly = all.find(d => d.deploymentKey === 'local-a:planner-1');
 
@@ -315,8 +311,8 @@ test('ORCA-P3-004 & ORCA-P3-005: authorized invoker enforces external media cons
     err => err.statusCode === 422 && /image input/i.test(err.message)
   );
 
-  // Approved consent forwards image to deterministic vision adapter
-  let receivedImages = null;
+  // Approved consent forwards image to multimodal worker subtasks only (not downstream text-only verification)
+  const workerImagesByTask = new Map();
   await svc.executeDecisionSupervisor(
     'user-1',
     {
@@ -327,12 +323,20 @@ test('ORCA-P3-004 & ORCA-P3-005: authorized invoker enforces external media cons
     },
     {
       invoker: async input => {
-        if (input.role === 'worker') receivedImages = input.images;
+        if (input.role === 'worker' && input.taskId) {
+          workerImagesByTask.set(input.taskId, input.images);
+        }
         return { content: 'Detected red circle, blue square, green triangle.' };
       },
     }
   );
-  assert.deepEqual(receivedImages, ['data:image/png;base64,FIXTURE']);
+  assert.deepEqual(workerImagesByTask.get('task-analyze'), [
+    'data:image/png;base64,FIXTURE',
+  ]);
+  assert.deepEqual(workerImagesByTask.get('task-execute'), [
+    'data:image/png;base64,FIXTURE',
+  ]);
+  assert.equal(workerImagesByTask.get('task-verify'), undefined);
 });
 
 test('ORCA-P3-006: untrusted worker output sanitization flags prompt injection and escapes boundary tags', () => {

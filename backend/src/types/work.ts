@@ -362,9 +362,17 @@ export interface WorkGitDiff {
   truncated: boolean;
 }
 
+export interface WorkRuntimeToolInfo {
+  name: string;
+  installed: boolean;
+  command: string;
+  version?: string;
+  unavailableReason?: string;
+}
+
 export interface WorkCapabilities {
   available: boolean;
-  runtime: 'docker' | 'kubernetes';
+  runtime: 'docker' | 'kubernetes' | 'local';
   image: string;
   runtimeAvailable: boolean;
   ollamaAvailable: boolean;
@@ -393,6 +401,12 @@ export interface WorkCapabilities {
   };
   terminal?: WorkTerminalCapability;
   hostWorkspaces?: WorkHostWorkspaceCapability;
+  toolchains?: {
+    checkedAt: number;
+    platform: string;
+    arch: string;
+    tools: Record<string, WorkRuntimeToolInfo>;
+  };
 }
 
 export interface WorkHostWorkspaceCapability {

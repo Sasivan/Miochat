@@ -143,6 +143,10 @@ export interface ChatSessionSettings {
   };
   /** The questions a decision model answers about each message. */
   decisionQuestions?: DecisionQuestions;
+  /** Persistent Work project workspace task bound to this chat session. */
+  workTaskId?: string;
+  /** Whether workspace execution/tools are active for this chat session. */
+  workEnabled?: boolean;
 }
 
 /** One question for a decision model. */
@@ -550,6 +554,8 @@ export interface ApiResponse<T = unknown> {
   code?: string;
 }
 
+export type ChatExecutionMode = 'direct' | 'auto' | 'decision' | 'fusion';
+
 export interface WebSocketMessage {
   type:
     | 'connected'
@@ -557,7 +563,9 @@ export interface WebSocketMessage {
     | 'assistant_chunk'
     | 'assistant_complete'
     | 'assistant_cancelled'
+    | 'generation_progress'
     | 'tool_status'
+    | 'tool_event'
     | 'error';
   data: unknown;
 }
@@ -1505,9 +1513,12 @@ export interface FusionJudgeResult {
 
 export interface FusionTaskPlan {
   taskCategory: string;
+  intent?: string;
+  secondaryCategories?: string[];
   requiredCapabilities: CapabilityName[];
   recommendedMode: string;
   suggestFusion: boolean;
+  suggestSupervisor?: boolean;
   complexity: 'simple' | 'moderate' | 'complex';
   rationale: string[];
   neverOverridesUserChoice: true;

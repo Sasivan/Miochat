@@ -372,7 +372,9 @@
       "toolsOff": "이 메시지에서 모델이 도구를 호출하도록 허용",
       "thinkingOn": "사고 켜짐 ({{level}})",
       "thinkingOff": "답하기 전에 생각하기",
-      "thinkingUpdateFailed": "생각 설정을 업데이트하지 못했습니다"
+      "thinkingUpdateFailed": "생각 설정을 업데이트하지 못했습니다",
+      "externalMediaConsent": "첨부된 이미지를 {{target}}(으)로 전송합니다. 외부 공급자를 사용하려면 동의가 필요합니다.",
+      "externalMediaConsentRequired": "외부 공급자에게 이미지를 보내기 전에 외부 미디어 전송 동의를 확인하세요."
     },
     "session": {
       "new": "새 채팅",
@@ -501,7 +503,9 @@
     },
     "message": {
       "sources": "출처",
-      "copyFailed": "클립보드에 복사하지 못했습니다"
+      "copyFailed": "클립보드에 복사하지 못했습니다",
+      "fallbackUsed": "백업 사용됨",
+      "partialResult": "부분 결과"
     },
     "toasts": {
       "chatCreated": "새 채팅이 생성되었습니다",
@@ -641,6 +645,17 @@
         "via": "{{provider}}를 통한 {{model}}",
         "inputTokens": "입력 토큰 {{tokens}}개"
       }
+    },
+    "modes": {
+      "label": "실행 모드",
+      "direct": "직접",
+      "auto": "자동",
+      "decision": "디시전",
+      "fusion": "퓨전"
+    },
+    "progress": {
+      "submittingDecision": "Decision Supervisor에 작업 제출 중...",
+      "submittingFusion": "Fusion 병렬 작업자에게 작업 제출 중..."
     }
   },
   "sidebar": {
@@ -3566,6 +3581,10 @@
     "providerStatus": "Providers & Models",
     "configure": "Configure",
     "availableModels": "Available models",
+    "eligibleChatModels": "Eligible chat models",
+    "registeredDeployments": "Registered deployments",
+    "deploymentBreakdown": "{{available}} available · {{unavailable}} unavailable",
+    "localDeployments": "Local deployments",
     "localModels": "Local models",
     "activeProviders": "Active providers",
     "openModelCatalog": "Open Model Catalog",

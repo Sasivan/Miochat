@@ -372,7 +372,9 @@
       "toolsOff": "Permitir que el modelo llame a herramientas en este mensaje",
       "thinkingOn": "Razonamiento activado ({{level}})",
       "thinkingOff": "Razonar antes de responder",
-      "thinkingUpdateFailed": "No se pudo actualizar el ajuste de razonamiento"
+      "thinkingUpdateFailed": "No se pudo actualizar el ajuste de razonamiento",
+      "externalMediaConsent": "Enviar imagen(es) adjunta(s) a {{target}}. Se requiere consentimiento explícito para proveedores externos.",
+      "externalMediaConsentRequired": "Confirma el consentimiento de contenido externo antes de enviar imágenes a un proveedor externo."
     },
     "session": {
       "new": "Nuevo chat",
@@ -501,7 +503,9 @@
     },
     "message": {
       "sources": "Fuentes",
-      "copyFailed": "No se pudo copiar al portapapeles"
+      "copyFailed": "No se pudo copiar al portapapeles",
+      "fallbackUsed": "Respaldo usado",
+      "partialResult": "Resultado parcial"
     },
     "toasts": {
       "chatCreated": "Nuevo chat creado",
@@ -641,6 +645,17 @@
         "via": "{{model}} vía {{provider}}",
         "inputTokens": "{{tokens}} tokens de entrada"
       }
+    },
+    "modes": {
+      "label": "Modo de ejecución",
+      "direct": "Directo",
+      "auto": "Auto",
+      "decision": "Decisión",
+      "fusion": "Fusión"
+    },
+    "progress": {
+      "submittingDecision": "Enviando tarea al Supervisor de Decisiones...",
+      "submittingFusion": "Enviando tarea a los trabajadores paralelos de Fusión..."
     }
   },
   "sidebar": {
@@ -3566,6 +3581,10 @@
     "providerStatus": "Providers & Models",
     "configure": "Configure",
     "availableModels": "Available models",
+    "eligibleChatModels": "Eligible chat models",
+    "registeredDeployments": "Registered deployments",
+    "deploymentBreakdown": "{{available}} available · {{unavailable}} unavailable",
+    "localDeployments": "Local deployments",
     "localModels": "Local models",
     "activeProviders": "Active providers",
     "openModelCatalog": "Open Model Catalog",

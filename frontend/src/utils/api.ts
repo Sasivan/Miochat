@@ -44,7 +44,7 @@ export type {
   UserGroupMember,
 } from './api/adminSecurityApi';
 export { chatApi } from './api/chatApi';
-export type { CompactionConfig } from './api/chatApi';
+export type { ChatWorkspaceSnapshot, CompactionConfig } from './api/chatApi';
 export { documentsApi, embeddingApi } from './api/documentsApi';
 export { notesApi } from './api/notesApi';
 export { accessApi } from './api/accessApi';
@@ -172,6 +172,7 @@ export { preferencesApi } from './api/preferencesApi';
 export { systemApi } from './api/systemApi';
 export type { SystemDiagnostics } from './api/systemApi';
 export { workApi } from './api/workApi';
+export type { WorkCommandResult } from './api/workApi';
 export { ttsApi } from './api/ttsApi';
 export { sttApi } from './api/sttApi';
 export type { STTModel, STTTranscription } from './api/sttApi';

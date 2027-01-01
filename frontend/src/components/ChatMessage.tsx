@@ -55,6 +55,7 @@ import {
   Brain,
   History,
   RefreshCw,
+  FolderCode,
   GitFork,
   Undo2,
   Copy,
@@ -705,31 +706,64 @@ const ChatMessageBase: React.FC<ChatMessageProps> = ({
           )}
         >
           {/* Header - assistant messages only; user meta lives in the action row */}
-          {!isUser && !isSystem && (
-            <div className='mb-1 flex items-center gap-2'>
-              <span
-                dir='auto'
-                className='text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-muted rtl:tracking-normal'
-              >
-                {getDisplayName()}
-              </span>
-              {message.model && currentPersona?.name && (
-                <span
-                  dir='ltr'
-                  className='max-w-32 truncate rounded-full bg-gray-100 px-2 py-0.5 text-[10px] text-gray-500 dark:bg-dark-200 dark:text-dark-600 sm:max-w-48'
-                  title={message.model}
-                >
-                  {message.model}
-                </span>
-              )}
-              <span
-                dir='auto'
-                className='text-[10px] tabular-nums text-ink-subtle'
-              >
-                {formatTimestamp(message.timestamp, i18n.language)}
-              </span>
-            </div>
-          )}
+          {!isUser &&
+            !isSystem &&
+            (() => {
+              const rawExecutionMode =
+                typeof message.providerMetadata?.executionMode === 'string'
+                  ? message.providerMetadata.executionMode
+                  : undefined;
+              const normalizedMode =
+                rawExecutionMode === 'chat' ? 'direct' : rawExecutionMode;
+              const backupActivated =
+                message.providerMetadata?.supervisorBackupActivated === true;
+              const partialResult =
+                message.providerMetadata?.partialOutput === true;
+              const showModeBadge =
+                normalizedMode === 'auto' ||
+                normalizedMode === 'decision' ||
+                normalizedMode === 'fusion';
+              return (
+                <div className='mb-1 flex flex-wrap items-center gap-2'>
+                  <span
+                    dir='auto'
+                    className='text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-muted rtl:tracking-normal'
+                  >
+                    {getDisplayName()}
+                  </span>
+                  {message.model && currentPersona?.name && (
+                    <span
+                      dir='ltr'
+                      className='max-w-32 truncate rounded-full bg-gray-100 px-2 py-0.5 text-[10px] text-gray-500 dark:bg-dark-200 dark:text-dark-600 sm:max-w-48'
+                      title={message.model}
+                    >
+                      {message.model}
+                    </span>
+                  )}
+                  {showModeBadge && (
+                    <span className='rounded border border-line bg-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-ink-muted'>
+                      {t(`chat.modes.${normalizedMode}`)}
+                    </span>
+                  )}
+                  {backupActivated && (
+                    <span className='rounded border border-amber-500/35 bg-amber-50/75 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950/35 dark:text-amber-200'>
+                      {t('chat.message.fallbackUsed')}
+                    </span>
+                  )}
+                  {partialResult && (
+                    <span className='rounded border border-amber-500/35 bg-amber-50/75 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950/35 dark:text-amber-200'>
+                      {t('chat.message.partialResult')}
+                    </span>
+                  )}
+                  <span
+                    dir='auto'
+                    className='text-[10px] tabular-nums text-ink-subtle'
+                  >
+                    {formatTimestamp(message.timestamp, i18n.language)}
+                  </span>
+                </div>
+              );
+            })()}
 
           <div
             className={cn(
@@ -1081,6 +1115,34 @@ const ChatMessageBase: React.FC<ChatMessageProps> = ({
                       </a>
                     ) : null
                   )}
+                </div>
+              )}
+
+            {/* Project Workspace activity / live preview link attached to this reply */}
+            {!isUser &&
+              !isSystem &&
+              (typeof message.providerMetadata?.workTaskId === 'string' ||
+                typeof message.providerMetadata?.previewUrl === 'string') && (
+                <div className='mt-2.5 flex flex-wrap items-center gap-2'>
+                  <button
+                    type='button'
+                    data-testid='chat-message-workspace-badge'
+                    onClick={() =>
+                      window.dispatchEvent(
+                        new CustomEvent('libre:open-chat-workspace')
+                      )
+                    }
+                    className='inline-flex items-center gap-1.5 rounded-full border border-primary-500/30 bg-primary-50/70 px-2.5 py-1 text-[11px] font-medium text-primary-700 transition-colors hover:bg-primary-100/80 dark:bg-primary-950/35 dark:text-primary-300 dark:hover:bg-primary-900/50'
+                  >
+                    <FolderCode className='h-3.5 w-3.5 shrink-0' />
+                    <span>
+                      {typeof message.providerMetadata?.previewUrl ===
+                        'string' &&
+                      message.providerMetadata?.previewStatus === 'running'
+                        ? t('chat.workspace.previewReady')
+                        : t('chat.workspace.openFromMessage')}
+                    </span>
+                  </button>
                 </div>
               )}
 

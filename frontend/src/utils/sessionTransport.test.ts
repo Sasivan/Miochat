@@ -808,29 +808,27 @@ test('a sign-in broadcast can precede token visibility in the other tab', async 
   const first = harness(() => json({}), { cookieCapable: false });
   const second = harness(() => json({}), { storage });
   const signIns: boolean[] = [];
-  second.transport.subscribe(message => {
+  const unsubscribe = second.transport.subscribe(message => {
     if (message.type === 'signed-in')
       signIns.push(second.transport.holdsToken());
   });
-  const heard = new Promise<void>(resolve => {
-    const channel = new BroadcastChannel('libre-webui-session');
-    channel.onmessage = event => {
-      if (event.data?.type === 'signed-in') {
-        channel.close();
-        resolve();
-      }
-    };
-  });
-  first.transport.acceptSignIn({ token: 'legacy-sign-in' });
-  await heard;
-  assert.deepEqual(signIns, []);
-  storage.setItem(LEGACY_TOKEN_KEY, 'legacy-sign-in');
-  second.transport.storedTokenChanged();
-  second.transport.storedTokenChanged();
-  assert.deepEqual(signIns, [true]);
-  assert.equal(
-    second.transport.requestHeaders().Authorization,
-    'Bearer legacy-sign-in'
-  );
-  first.transport.clear();
+  const initialEpoch = second.transport.sessionEpoch();
+  try {
+    first.transport.acceptSignIn({ token: 'legacy-sign-in' });
+    await waitForCondition(
+      () => second.transport.sessionEpoch() === initialEpoch + 1
+    );
+    assert.deepEqual(signIns, []);
+    storage.setItem(LEGACY_TOKEN_KEY, 'legacy-sign-in');
+    second.transport.storedTokenChanged();
+    second.transport.storedTokenChanged();
+    assert.deepEqual(signIns, [true]);
+    assert.equal(
+      second.transport.requestHeaders().Authorization,
+      'Bearer legacy-sign-in'
+    );
+  } finally {
+    unsubscribe();
+    first.transport.clear();
+  }
 });

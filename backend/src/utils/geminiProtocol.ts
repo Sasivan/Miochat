@@ -410,14 +410,21 @@ export function readGeminiModelListing(
     seen.add(id);
     entries.push({
       id,
+      ...(typeof model.displayName === 'string' && model.displayName
+        ? { name: model.displayName }
+        : {}),
       ...(typeof model.inputTokenLimit === 'number'
         ? { context_length: model.inputTokenLimit }
+        : {}),
+      ...(typeof model.outputTokenLimit === 'number'
+        ? { max_output_tokens: model.outputTokenLimit }
         : {}),
       // An array that names reasoning is how discovery records a listing's
       // own answer, so a model Google says cannot think is not offered it.
       ...(typeof model.thinking === 'boolean'
         ? { supported_parameters: model.thinking ? ['reasoning'] : [] }
         : {}),
+      ...(methods.length > 0 ? { supported_methods: methods } : {}),
     });
   }
   return entries;

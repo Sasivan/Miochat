@@ -275,9 +275,17 @@ export interface WorkRecoveryRetryResult {
   cleared: number;
 }
 
+export interface WorkRuntimeToolInfo {
+  name: string;
+  installed: boolean;
+  command: string;
+  version?: string;
+  unavailableReason?: string;
+}
+
 export interface WorkCapabilities {
   available: boolean;
-  runtime: 'docker' | 'kubernetes';
+  runtime: 'docker' | 'kubernetes' | 'local';
   image: string;
   runtimeAvailable?: boolean;
   ollamaAvailable?: boolean;
@@ -318,6 +326,12 @@ export interface WorkCapabilities {
   hostWorkspaces?: {
     enabled: boolean;
     roots: string[];
+  };
+  toolchains?: {
+    checkedAt: number;
+    platform: string;
+    arch: string;
+    tools: Record<string, WorkRuntimeToolInfo>;
   };
 }
 

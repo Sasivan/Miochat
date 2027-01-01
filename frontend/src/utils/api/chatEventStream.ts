@@ -170,7 +170,9 @@ export const enqueueDurableChatGeneration = async (input: {
     providerId?: string | null;
   };
   compare?: boolean;
+  executionMode?: 'direct' | 'auto';
   allowExternalMedia?: boolean;
+  workspaceEnabled?: boolean;
   signal: AbortSignal;
 }): Promise<QueuedChatGeneration> => {
   const response = await authorizedFetch(
@@ -195,8 +197,12 @@ export const enqueueDurableChatGeneration = async (input: {
         originalMessageId: input.originalMessageId,
         ...(input.modelOverride ? { modelOverride: input.modelOverride } : {}),
         ...(input.compare ? { compare: true } : {}),
+        ...(input.executionMode ? { executionMode: input.executionMode } : {}),
         ...(input.allowExternalMedia === true
           ? { allowExternalMedia: true }
+          : {}),
+        ...(typeof input.workspaceEnabled === 'boolean'
+          ? { workspaceEnabled: input.workspaceEnabled }
           : {}),
       }),
     }

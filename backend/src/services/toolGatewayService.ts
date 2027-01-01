@@ -52,6 +52,11 @@ import {
   resolveAuthHeaders,
   ToolReauthRequiredError,
 } from './toolServerService.js';
+import {
+  executeWorkspaceTool,
+  isWorkWorkspaceToolName,
+  toWorkspaceEffectiveTools,
+} from './workWorkspaceTools.js';
 
 const MAX_CONCURRENT_CALLS_PER_USER = 4;
 const activeCallsByUser = new Map<string, number>();
@@ -65,6 +70,10 @@ export interface ToolCatalogSelection {
   skillIds?: readonly string[] | undefined;
   /** Knowledge collections scoping the document-search builtin. */
   collectionIds?: readonly string[] | undefined;
+  /** Bound project workspace Work task id for chat workspace tools. */
+  workTaskId?: string | undefined;
+  /** Include non-workspace builtin/server tools (default true). */
+  includeStandardTools?: boolean | undefined;
 }
 
 export interface ToolCatalog {
@@ -151,11 +160,17 @@ export async function buildToolCatalog(
       ? { collectionIds: selection.collectionIds }
       : {}),
   };
-  const [builtins, serverTools] = await Promise.all([
-    effectiveBuiltinTools(builtinContext, selection.builtinTools),
-    effectiveServerTools(actor, selection.serverIds),
-  ]);
-  const tools = [...builtins, ...serverTools];
+  const includeStandard = selection.includeStandardTools !== false;
+  const [builtins, serverTools] = includeStandard
+    ? await Promise.all([
+        effectiveBuiltinTools(builtinContext, selection.builtinTools),
+        effectiveServerTools(actor, selection.serverIds),
+      ])
+    : [[], []];
+  const workspaceTools = selection.workTaskId
+    ? toWorkspaceEffectiveTools()
+    : [];
+  const tools = [...builtins, ...serverTools, ...workspaceTools];
   const byName = new Map(tools.map(tool => [tool.name, tool]));
   return { tools, byName, selection };
 }
@@ -218,17 +233,38 @@ export async function executeToolCall(
     }
 
     if (tool.source === 'builtin') {
-      result = await executeBuiltinTool(tool.toolName, args, {
-        actor,
-        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-        ...(input.signal ? { signal: input.signal } : {}),
-        ...(input.selection?.skillIds
-          ? { skillIds: input.selection.skillIds }
-          : {}),
-        ...(input.selection?.collectionIds
-          ? { collectionIds: input.selection.collectionIds }
-          : {}),
-      });
+      if (isWorkWorkspaceToolName(tool.toolName)) {
+        const workTaskId = input.selection?.workTaskId;
+        if (!workTaskId) {
+          result = {
+            text: JSON.stringify({
+              error: 'No project workspace is bound to this turn.',
+            }),
+            isError: true,
+            truncated: false,
+          };
+        } else {
+          result = await executeWorkspaceTool({
+            userId: actor.userId,
+            workTaskId,
+            name: tool.toolName,
+            args,
+            ...(input.signal ? { signal: input.signal } : {}),
+          });
+        }
+      } else {
+        result = await executeBuiltinTool(tool.toolName, args, {
+          actor,
+          ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+          ...(input.signal ? { signal: input.signal } : {}),
+          ...(input.selection?.skillIds
+            ? { skillIds: input.selection.skillIds }
+            : {}),
+          ...(input.selection?.collectionIds
+            ? { collectionIds: input.selection.collectionIds }
+            : {}),
+        });
+      }
     } else {
       const server = tool.serverId ? await getToolServer(tool.serverId) : null;
       if (!server || !(await actorCanUseServer(actor, server))) {

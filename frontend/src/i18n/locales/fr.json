@@ -372,7 +372,9 @@
       "toolsOff": "Laisser le modèle appeler des outils pour ce message",
       "thinkingOn": "Réflexion activée ({{level}})",
       "thinkingOff": "Réfléchir avant de répondre",
-      "thinkingUpdateFailed": "Impossible de mettre à jour le réglage de réflexion"
+      "thinkingUpdateFailed": "Impossible de mettre à jour le réglage de réflexion",
+      "externalMediaConsent": "Envoyer l'image/les images jointes à {{target}}. Votre consentement explicite est requis pour les fournisseurs externes.",
+      "externalMediaConsentRequired": "Veuillez confirmer l'envoi de médias externes avant d'envoyer des images à un fournisseur externe."
     },
     "session": {
       "new": "Nouvelle conversation",
@@ -501,7 +503,9 @@
     },
     "message": {
       "sources": "Sources",
-      "copyFailed": "Impossible de copier dans le presse-papiers"
+      "copyFailed": "Impossible de copier dans le presse-papiers",
+      "fallbackUsed": "Secours utilisé",
+      "partialResult": "Résultat partiel"
     },
     "toasts": {
       "chatCreated": "Nouveau chat créé",
@@ -641,6 +645,17 @@
         "via": "{{model}} via {{provider}}",
         "inputTokens": "{{tokens}} tokens d'entrée"
       }
+    },
+    "modes": {
+      "label": "Mode d'exécution",
+      "direct": "Direct",
+      "auto": "Auto",
+      "decision": "Décision",
+      "fusion": "Fusion"
+    },
+    "progress": {
+      "submittingDecision": "Envoi de la tâche au superviseur de décision...",
+      "submittingFusion": "Envoi de la tâche aux travailleurs parallèles Fusion..."
     }
   },
   "sidebar": {
@@ -3566,6 +3581,10 @@
     "providerStatus": "Providers & Models",
     "configure": "Configure",
     "availableModels": "Available models",
+    "eligibleChatModels": "Eligible chat models",
+    "registeredDeployments": "Registered deployments",
+    "deploymentBreakdown": "{{available}} available · {{unavailable}} unavailable",
+    "localDeployments": "Local deployments",
     "localModels": "Local models",
     "activeProviders": "Active providers",
     "openModelCatalog": "Open Model Catalog",
